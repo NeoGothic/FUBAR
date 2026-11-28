@@ -8,6 +8,7 @@ import type {
   ConnectionStatus,
   DriveFile,
   ExportedDocsResult,
+  GeminiModelOption,
   JobInput,
   MainView,
   ParsedSourceDocument,
@@ -24,6 +25,7 @@ import {
   saveActiveWritingFileIds,
   saveApplicationRecord,
   saveGeminiApiKey,
+  saveGeminiModel,
   saveGoogleClientId,
   saveRootFolderName,
   saveSpellingLocale,
@@ -35,6 +37,7 @@ import {
   validateJobInput,
 } from './utils/folderName';
 import { formatCareerNotesAppend } from './utils/docFormatter';
+import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './utils/geminiModels';
 import {
   attemptSilentGoogleAuth,
   requestGoogleAccessToken,
@@ -54,6 +57,7 @@ import {
   uploadFileToFolder,
 } from './services/googleDrive';
 import {
+  fetchAvailableGeminiModels,
   generateTailoredApplication,
   runFactAndGapAudit,
   verifyGeminiApiKey,
@@ -64,6 +68,7 @@ import {
   runSandboxAudit,
   SANDBOX_CV_FILES,
   SANDBOX_FOLDERS,
+  SANDBOX_GEMINI_MODELS,
   SANDBOX_INITIAL_CAREER_NOTES,
   SANDBOX_SAMPLE_JOB,
   SANDBOX_USER,
@@ -101,7 +106,9 @@ const INITIAL_CONNECTION_STATUS: ConnectionStatus = {
   grantedScopes: [],
   hasRequiredScopes: false,
   geminiState: 'checking',
-  geminiDetail: 'Checking Gemini API key and gemini-2.5-flash connectivity...',
+  geminiDetail: `Checking Gemini API key and discovering available models (${DEFAULT_GEMINI_MODEL})...`,
+  activeGeminiModel: DEFAULT_GEMINI_MODEL,
+  availableGeminiModels: [],
   foldersState: 'checking',
   foldersDetail: 'Waiting for Google Drive connection...',
 };
@@ -144,6 +151,7 @@ export default function App() {
   const [isCheckingStartup, setIsCheckingStartup] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [isTestingGemini, setIsTestingGemini] = useState(false);
+  const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
   const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
   const [isUploadingCv, setIsUploadingCv] = useState(false);
@@ -210,7 +218,26 @@ export default function App() {
     []
   );
 
+  const handleModelFallback = useCallback(
+    (resolvedModel: string, discoveredModels: GeminiModelOption[]) => {
+      saveGeminiModel(resolvedModel);
+      setSettings((prev) => ({ ...prev, geminiModel: resolvedModel }));
+      setConnectionStatus((prev) => ({
+        ...prev,
+        activeGeminiModel: resolvedModel,
+        availableGeminiModels:
+          discoveredModels.length > 0 ? discoveredModels : prev.availableGeminiModels,
+        geminiDetail: `Automatically switched to ${resolvedModel} after model discovery via /v1beta/models.`,
+      }));
+      setSuccessBanner(
+        `Requested Gemini model was unavailable (404). Automatically switched to ${resolvedModel}.`
+      );
+    },
+    []
+  );
+
   const enterSandboxPreview = useCallback(() => {
+    const activeModel = normalizeModelId(settingsRef.current.geminiModel) || DEFAULT_GEMINI_MODEL;
     setIsSandbox(true);
     setErrorBanner(null);
     setSuccessBanner(null);
@@ -226,7 +253,9 @@ export default function App() {
       ],
       hasRequiredScopes: true,
       geminiState: 'passed',
-      geminiDetail: 'Local Preview tailoring engine ready',
+      geminiDetail: `Local Preview tailoring engine ready (${activeModel})`,
+      activeGeminiModel: activeModel,
+      availableGeminiModels: SANDBOX_GEMINI_MODELS,
       foldersState: 'passed',
       foldersDetail: 'Linked to Job Applications (sample folders)',
     });
@@ -251,7 +280,7 @@ export default function App() {
    * Automatic Startup Access Check (Section 1):
    * 1. Check OAuth Client ID (env or localStorage).
    * 2. Attempt silent GIS acquisition (`prompt: ''`) or validate cached token against `drive/v3/about?fields=user` + required scopes.
-   * 3. Check Gemini API key (env or localStorage) with lightweight `gemini-2.5-flash` check.
+   * 3. Two-step Gemini API key check via `/v1beta/models` + `gemini-3.8-flash` (with automatic newest Flash fallback).
    * 4. If both valid, detect existing Root Folder + subfolders automatically without creating duplicates.
    */
   const runStartupAccessCheck = useCallback(
@@ -262,6 +291,7 @@ export default function App() {
       const current = { ...settingsRef.current, ...overrideSettings };
       const clientId = current.googleClientId.trim();
       const geminiKey = current.geminiApiKey.trim();
+      const targetModel = normalizeModelId(current.geminiModel) || DEFAULT_GEMINI_MODEL;
 
       const nextStatus: ConnectionStatus = {
         oauthClientIdState: clientId ? 'passed' : 'action_required',
@@ -277,8 +307,10 @@ export default function App() {
         hasRequiredScopes: false,
         geminiState: geminiKey ? 'checking' : 'action_required',
         geminiDetail: geminiKey
-          ? 'Testing gemini-2.5-flash connectivity...'
+          ? `Validating key via /v1beta/models and testing ${targetModel}...`
           : 'Not set. Paste a free Gemini API key from Google AI Studio.',
+        activeGeminiModel: targetModel,
+        availableGeminiModels: [],
         foldersState: 'action_required',
         foldersDetail: 'Waiting for Google Drive and Gemini verification.',
       };
@@ -307,10 +339,12 @@ export default function App() {
       })();
 
       const geminiPromise = geminiKey
-        ? verifyGeminiApiKey(geminiKey)
+        ? verifyGeminiApiKey(geminiKey, targetModel)
         : Promise.resolve({
             valid: false,
             detail: 'Not set. Paste a free Gemini API key from aistudio.google.com/apikey.',
+            resolvedModel: targetModel,
+            availableModels: [] as GeminiModelOption[],
           });
 
       const [driveRes, geminiRes] = await Promise.all([drivePromise, geminiPromise]);
@@ -337,6 +371,13 @@ export default function App() {
 
       nextStatus.geminiState = geminiRes.valid ? 'passed' : geminiKey ? 'error' : 'action_required';
       nextStatus.geminiDetail = geminiRes.detail;
+      nextStatus.activeGeminiModel = geminiRes.resolvedModel || targetModel;
+      nextStatus.availableGeminiModels = geminiRes.availableModels;
+
+      if (geminiRes.valid && geminiRes.resolvedModel && geminiRes.resolvedModel !== targetModel) {
+        saveGeminiModel(geminiRes.resolvedModel);
+        setSettings((prev) => ({ ...prev, geminiModel: geminiRes.resolvedModel }));
+      }
 
       // Step 4: If both Google Drive and Gemini are valid, check for existing folders automatically
       if (driveRes.valid && driveRes.token && geminiRes.valid) {
@@ -444,22 +485,65 @@ export default function App() {
     setErrorBanner(null);
     try {
       saveGeminiApiKey(apiKey);
+      const preferredModel = normalizeModelId(settingsRef.current.geminiModel) || DEFAULT_GEMINI_MODEL;
       setSettings((prev) => ({ ...prev, geminiApiKey: apiKey }));
-      const check = await verifyGeminiApiKey(apiKey);
+      const check = await verifyGeminiApiKey(apiKey, preferredModel);
+      if (check.valid && check.resolvedModel && check.resolvedModel !== preferredModel) {
+        saveGeminiModel(check.resolvedModel);
+        setSettings((prev) => ({ ...prev, geminiModel: check.resolvedModel }));
+      }
       setConnectionStatus((prev) => ({
         ...prev,
         geminiState: check.valid ? 'passed' : 'error',
         geminiDetail: check.detail,
+        activeGeminiModel: check.resolvedModel || preferredModel,
+        availableGeminiModels: check.availableModels,
       }));
       if (!check.valid) {
         setErrorBanner(check.detail);
         return;
       }
       if (accessToken && connectionStatus.driveAuthState === 'passed') {
-        await runStartupAccessCheck({ geminiApiKey: apiKey }, accessToken);
+        await runStartupAccessCheck(
+          { geminiApiKey: apiKey, geminiModel: check.resolvedModel || preferredModel },
+          accessToken
+        );
       }
     } finally {
       setIsTestingGemini(false);
+    }
+  };
+
+  const handleRefreshGeminiModels = async (apiKeyOverride?: string) => {
+    setErrorBanner(null);
+    if (isSandbox) {
+      setConnectionStatus((prev) => ({
+        ...prev,
+        availableGeminiModels: SANDBOX_GEMINI_MODELS,
+      }));
+      return;
+    }
+
+    const effectiveKey = (apiKeyOverride ?? settingsRef.current.geminiApiKey).trim();
+    if (!effectiveKey) {
+      setErrorBanner('Enter a Gemini API key first to fetch available models from /v1beta/models.');
+      return;
+    }
+
+    setIsRefreshingModels(true);
+    try {
+      const models = await fetchAvailableGeminiModels(effectiveKey);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        availableGeminiModels: models,
+      }));
+      setSuccessBanner(`Loaded ${models.length} Gemini model(s) from /v1beta/models.`);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Unable to fetch Gemini models from /v1beta/models.'
+      );
+    } finally {
+      setIsRefreshingModels(false);
     }
   };
 
@@ -712,10 +796,12 @@ export default function App() {
         setCareerNotesContent(freshNotes);
 
         result = await runFactAndGapAudit(settings.geminiApiKey, {
+          model: settings.geminiModel,
           cvDocs: parsedCvs,
           careerNotesText: freshNotes,
           jobInput,
           spellingLocale: settings.spellingLocale,
+          onModelFallback: handleModelFallback,
         });
       }
 
@@ -819,6 +905,7 @@ export default function App() {
           ]);
 
         output = await generateTailoredApplication(settings.geminiApiKey, {
+          model: settings.geminiModel,
           cvDocs: parsedCvs,
           writingExampleDocs: parsedWriting,
           careerNotesText: updatedNotes,
@@ -826,6 +913,7 @@ export default function App() {
           skippedQuestions,
           jobInput,
           spellingLocale: settings.spellingLocale,
+          onModelFallback: handleModelFallback,
         });
 
         // 3. Create `{job_title}-{date}-{job_source}` folder & upload editable Google Docs
@@ -879,29 +967,43 @@ export default function App() {
   const handleSaveCredentialsAndLocale = async (payload: {
     googleClientId: string;
     geminiApiKey: string;
+    geminiModel: string;
     spellingLocale: SpellingLocale;
   }) => {
+    const effectiveModel = normalizeModelId(payload.geminiModel) || DEFAULT_GEMINI_MODEL;
+
     saveGoogleClientId(payload.googleClientId);
     saveGeminiApiKey(payload.geminiApiKey);
+    saveGeminiModel(effectiveModel);
     saveSpellingLocale(payload.spellingLocale);
 
     setSettings((prev) => ({
       ...prev,
       googleClientId: payload.googleClientId,
       geminiApiKey: payload.geminiApiKey,
+      geminiModel: effectiveModel,
       spellingLocale: payload.spellingLocale,
     }));
 
-    if (!isSandbox) {
-      await runStartupAccessCheck(
-        {
-          googleClientId: payload.googleClientId,
-          geminiApiKey: payload.geminiApiKey,
-          spellingLocale: payload.spellingLocale,
-        },
-        accessToken
-      );
+    if (isSandbox) {
+      setConnectionStatus((prev) => ({
+        ...prev,
+        activeGeminiModel: effectiveModel,
+        geminiDetail: `Local Preview tailoring engine ready (${effectiveModel})`,
+      }));
+      setSuccessBanner(`Settings saved. Active Gemini model set to ${effectiveModel}.`);
+      return;
     }
+
+    await runStartupAccessCheck(
+      {
+        googleClientId: payload.googleClientId,
+        geminiApiKey: payload.geminiApiKey,
+        geminiModel: effectiveModel,
+        spellingLocale: payload.spellingLocale,
+      },
+      accessToken
+    );
   };
 
   const handleSignOut = () => {
@@ -1170,6 +1272,26 @@ export default function App() {
         </div>
       )}
 
+      {/* Footer */}
+      <footer className="mt-auto border-t border-slate-200 bg-white">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center sm:text-left">
+            <span className="font-bold tracking-tight text-slate-900">F.U.B.A.R.</span>
+            <span aria-hidden="true" className="text-slate-300">
+              —
+            </span>
+            <span>Formatted Uniquely to Beat Automated Recruiters</span>
+          </div>
+          <p className="text-center sm:text-right">
+            100% client-side · Direct Google Drive &amp; Gemini API (
+            <span className="font-mono text-slate-700">
+              {connectionStatus.activeGeminiModel || DEFAULT_GEMINI_MODEL}
+            </span>
+            )
+          </p>
+        </div>
+      </footer>
+
       {/* Settings Modal */}
       <SettingsModal
         open={settingsOpen}
@@ -1187,8 +1309,10 @@ export default function App() {
           isUploadingWriting ||
           isSavingNotes
         }
+        isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
+        onRefreshGeminiModels={handleRefreshGeminiModels}
         onRelinkRootFolder={(name, id) => handleCreateOrVerifyFolders(name, id)}
         onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}
         onToggleFile={(id, bucket) => handleToggleFile(id, bucket)}

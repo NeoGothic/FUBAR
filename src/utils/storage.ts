@@ -1,6 +1,19 @@
 import type { ApplicationRecord, AppSettings, SpellingLocale, WorkspaceFolders } from '../types';
+import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './geminiModels';
 
 const STORAGE_KEYS = {
+  googleClientId: 'fubar_google_client_id',
+  geminiApiKey: 'fubar_gemini_api_key',
+  geminiModel: 'fubar_gemini_model',
+  rootFolderName: 'fubar_root_folder_name',
+  spellingLocale: 'fubar_spelling_locale',
+  folders: 'fubar_folders_v1',
+  activeCvIds: 'fubar_active_cv_ids',
+  activeWritingIds: 'fubar_active_writing_ids',
+  history: 'fubar_application_history',
+} as const;
+
+const LEGACY_STORAGE_KEYS = {
   googleClientId: 'veritycv_google_client_id',
   geminiApiKey: 'veritycv_gemini_api_key',
   rootFolderName: 'veritycv_root_folder_name',
@@ -12,13 +25,19 @@ const STORAGE_KEYS = {
 } as const;
 
 const SESSION_KEYS = {
-  accessToken: 'veritycv_oauth_access_token',
-  tokenExpiry: 'veritycv_oauth_token_expiry',
+  accessToken: 'fubar_oauth_access_token',
+  tokenExpiry: 'fubar_oauth_token_expiry',
 } as const;
 
-function safeGetLocal(key: string): string {
+function safeGetLocal(key: string, legacyKey?: string): string {
   try {
-    return window.localStorage.getItem(key) ?? '';
+    const val = window.localStorage.getItem(key);
+    if (val !== null) return val;
+    if (legacyKey) {
+      const legacyVal = window.localStorage.getItem(legacyKey);
+      if (legacyVal !== null) return legacyVal;
+    }
+    return '';
   } catch {
     return '';
   }
@@ -48,10 +67,25 @@ export function loadSettings(): AppSettings {
   const envClientId = getEnvGoogleClientId();
   const envGeminiKey = getEnvGeminiApiKey();
 
-  const savedClientId = safeGetLocal(STORAGE_KEYS.googleClientId).trim();
-  const savedGeminiKey = safeGetLocal(STORAGE_KEYS.geminiApiKey).trim();
-  const rootFolderName = safeGetLocal(STORAGE_KEYS.rootFolderName).trim() || 'Job Applications';
-  const localeRaw = safeGetLocal(STORAGE_KEYS.spellingLocale) as SpellingLocale;
+  const savedClientId = safeGetLocal(
+    STORAGE_KEYS.googleClientId,
+    LEGACY_STORAGE_KEYS.googleClientId
+  ).trim();
+  const savedGeminiKey = safeGetLocal(
+    STORAGE_KEYS.geminiApiKey,
+    LEGACY_STORAGE_KEYS.geminiApiKey
+  ).trim();
+
+  const savedModelRaw = normalizeModelId(safeGetLocal(STORAGE_KEYS.geminiModel));
+  const geminiModel = savedModelRaw || DEFAULT_GEMINI_MODEL;
+
+  const rootFolderName =
+    safeGetLocal(STORAGE_KEYS.rootFolderName, LEGACY_STORAGE_KEYS.rootFolderName).trim() ||
+    'Job Applications';
+  const localeRaw = safeGetLocal(
+    STORAGE_KEYS.spellingLocale,
+    LEGACY_STORAGE_KEYS.spellingLocale
+  ) as SpellingLocale;
   const spellingLocale: SpellingLocale =
     localeRaw === 'en-GB' || localeRaw === 'en-US' || localeRaw === 'en-AU' || localeRaw === 'en-CA'
       ? localeRaw
@@ -59,7 +93,7 @@ export function loadSettings(): AppSettings {
 
   let folders: WorkspaceFolders | null = null;
   try {
-    const rawFolders = safeGetLocal(STORAGE_KEYS.folders);
+    const rawFolders = safeGetLocal(STORAGE_KEYS.folders, LEGACY_STORAGE_KEYS.folders);
     if (rawFolders) {
       const parsed = JSON.parse(rawFolders) as WorkspaceFolders;
       if (parsed && parsed.rootFolderId && parsed.cvFolderId) {
@@ -73,13 +107,16 @@ export function loadSettings(): AppSettings {
   let activeCvFileIds: string[] = [];
   let activeWritingFileIds: string[] = [];
   try {
-    const rawCv = safeGetLocal(STORAGE_KEYS.activeCvIds);
+    const rawCv = safeGetLocal(STORAGE_KEYS.activeCvIds, LEGACY_STORAGE_KEYS.activeCvIds);
     if (rawCv) activeCvFileIds = JSON.parse(rawCv) as string[];
   } catch {
     activeCvFileIds = [];
   }
   try {
-    const rawWriting = safeGetLocal(STORAGE_KEYS.activeWritingIds);
+    const rawWriting = safeGetLocal(
+      STORAGE_KEYS.activeWritingIds,
+      LEGACY_STORAGE_KEYS.activeWritingIds
+    );
     if (rawWriting) activeWritingFileIds = JSON.parse(rawWriting) as string[];
   } catch {
     activeWritingFileIds = [];
@@ -88,6 +125,7 @@ export function loadSettings(): AppSettings {
   return {
     googleClientId: savedClientId || envClientId,
     geminiApiKey: savedGeminiKey || envGeminiKey,
+    geminiModel,
     rootFolderName,
     spellingLocale,
     folders,
@@ -102,6 +140,11 @@ export function saveGoogleClientId(clientId: string): void {
 
 export function saveGeminiApiKey(apiKey: string): void {
   safeSetLocal(STORAGE_KEYS.geminiApiKey, apiKey.trim());
+}
+
+export function saveGeminiModel(model: string): void {
+  const normalized = normalizeModelId(model);
+  safeSetLocal(STORAGE_KEYS.geminiModel, normalized || DEFAULT_GEMINI_MODEL);
 }
 
 export function saveRootFolderName(name: string): void {
@@ -130,7 +173,7 @@ export function saveActiveWritingFileIds(ids: string[]): void {
 
 export function loadApplicationHistory(): ApplicationRecord[] {
   try {
-    const raw = safeGetLocal(STORAGE_KEYS.history);
+    const raw = safeGetLocal(STORAGE_KEYS.history, LEGACY_STORAGE_KEYS.history);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ApplicationRecord[];
     return Array.isArray(parsed) ? parsed : [];

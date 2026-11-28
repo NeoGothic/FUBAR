@@ -38,6 +38,12 @@ export interface GoogleUserInfo {
   photoLink?: string;
 }
 
+export interface GeminiModelOption {
+  id: string;
+  displayName: string;
+  description?: string;
+}
+
 export interface ConnectionStatus {
   oauthClientIdState: CheckState;
   oauthClientIdDetail: string;
@@ -48,6 +54,8 @@ export interface ConnectionStatus {
   hasRequiredScopes: boolean;
   geminiState: CheckState;
   geminiDetail: string;
+  activeGeminiModel: string;
+  availableGeminiModels: GeminiModelOption[];
   foldersState: CheckState;
   foldersDetail: string;
 }
@@ -55,6 +63,7 @@ export interface ConnectionStatus {
 export interface AppSettings {
   googleClientId: string;
   geminiApiKey: string;
+  geminiModel: string;
   rootFolderName: string;
   spellingLocale: SpellingLocale;
   folders: WorkspaceFolders | null;

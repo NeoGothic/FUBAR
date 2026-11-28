@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { CheckState, ConnectionStatus } from '../types';
+import { BrandLogo } from './BrandLogo';
 
 interface ConnectionWizardProps {
   connectionStatus: ConnectionStatus;
@@ -142,14 +143,15 @@ export function ConnectionWizard({
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
       <div className="max-w-3xl">
-        <p className="text-xs font-semibold text-accent-700">
+        <BrandLogo variant="hero" />
+        <p className="mt-5 text-xs font-semibold text-accent-700">
           Client-side workspace · Zero backend server · Free-tier compatible
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
           Connect Google Drive and Gemini to start tailoring honestly
         </h1>
         <p className="mt-3 text-base leading-relaxed text-slate-600">
-          VerityCV runs directly in your browser. Your master CVs, writing samples, and verified
+          F.U.B.A.R. runs directly in your browser. Your master CVs, writing samples, and verified
           career notes stay in your own Google Drive, and every tailored CV and cover letter is
           fact-checked before export to editable Google Docs.
         </p>
@@ -176,7 +178,7 @@ export function ConnectionWizard({
               Automatic Access Check
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Verified automatically on startup against Google Drive and Gemini 2.5 Flash.
+              Verified automatically on startup against Google Drive and Gemini ({connectionStatus.activeGeminiModel || 'gemini-3.8-flash'} with dynamic discovery).
             </p>
           </div>
           <button
@@ -205,7 +207,7 @@ export function ConnectionWizard({
             detail={connectionStatus.driveAuthDetail}
           />
           <StatusRow
-            label="3. Google Gemini API Key (gemini-2.5-flash)"
+            label={`3. Google Gemini API Key (${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'})`}
             state={connectionStatus.geminiState}
             detail={connectionStatus.geminiDetail}
           />
@@ -413,9 +415,11 @@ export function ConnectionWizard({
               </span>
             </div>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Uses <span className="font-mono text-xs text-slate-800">gemini-2.5-flash</span> via
-              the official <span className="font-mono text-xs text-slate-800">@google/genai</span>{' '}
-              SDK. No paid Gemini or Google Workspace plan is required.
+              Defaults to{' '}
+              <span className="font-mono text-xs text-slate-800">gemini-3.8-flash</span> via the
+              official <span className="font-mono text-xs text-slate-800">@google/genai</span> SDK
+              with automatic model discovery and fallback. No paid Gemini or Google Workspace plan
+              is required.
             </p>
 
             <form onSubmit={handleGeminiVerify} className="mt-5">

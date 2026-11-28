@@ -49,8 +49,8 @@ export function JobDetailsStep({
             Target Role &amp; Job Description
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Enter the role metadata and paste the complete job description. VerityCV will audit your
-            CV and Verified Career Notes for timeline gaps and unverified requirements before
+            Enter the role metadata and paste the complete job description. F.U.B.A.R. will audit
+            your CV and Verified Career Notes for timeline gaps and unverified requirements before
             writing anything.
           </p>
         </div>

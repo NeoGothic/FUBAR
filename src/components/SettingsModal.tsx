@@ -19,6 +19,7 @@ import type {
 } from '../types';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
 import { formatFileSize } from '../utils/folderName';
+import { DEFAULT_GEMINI_MODEL, normalizeModelId } from '../utils/geminiModels';
 
 interface SettingsModalProps {
   open: boolean;
@@ -30,12 +31,15 @@ interface SettingsModalProps {
   careerNotesContent: string;
   isSandbox: boolean;
   isBusy: boolean;
+  isRefreshingModels: boolean;
   onClose: () => void;
   onSaveCredentialsAndLocale: (payload: {
     googleClientId: string;
     geminiApiKey: string;
+    geminiModel: string;
     spellingLocale: SpellingLocale;
   }) => Promise<void>;
+  onRefreshGeminiModels: (apiKeyOverride?: string) => Promise<void>;
   onRelinkRootFolder: (rootName: string, existingFolderId?: string) => Promise<void>;
   onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
   onToggleFile: (fileId: string, bucket: 'cv' | 'writing') => void;
@@ -57,8 +61,10 @@ export function SettingsModal({
   careerNotesContent,
   isSandbox,
   isBusy,
+  isRefreshingModels,
   onClose,
   onSaveCredentialsAndLocale,
+  onRefreshGeminiModels,
   onRelinkRootFolder,
   onUploadFile,
   onToggleFile,
@@ -72,6 +78,10 @@ export function SettingsModal({
   const [selectedExistingFolderId, setSelectedExistingFolderId] = useState('');
   const [clientIdInput, setClientIdInput] = useState(settings.googleClientId);
   const [geminiKeyInput, setGeminiKeyInput] = useState(settings.geminiApiKey);
+  const [selectedModelInput, setSelectedModelInput] = useState(
+    settings.geminiModel || DEFAULT_GEMINI_MODEL
+  );
+  const [customModelInput, setCustomModelInput] = useState('');
   const [localeInput, setLocaleInput] = useState<SpellingLocale>(settings.spellingLocale);
   const [notesDraft, setNotesDraft] = useState(careerNotesContent);
   const [localMsg, setLocalMsg] = useState<string | null>(null);
@@ -84,6 +94,9 @@ export function SettingsModal({
     setRootNameInput(settings.folders?.rootFolderName || settings.rootFolderName);
     setClientIdInput(settings.googleClientId);
     setGeminiKeyInput(settings.geminiApiKey);
+    const activeModel = settings.geminiModel || DEFAULT_GEMINI_MODEL;
+    setSelectedModelInput(activeModel);
+    setCustomModelInput('');
     setLocaleInput(settings.spellingLocale);
     setNotesDraft(careerNotesContent);
     setLocalMsg(null);
@@ -123,11 +136,11 @@ export function SettingsModal({
         <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-6 py-4">
           <div>
             <h2 id="settings-modal-title" className="text-lg font-bold text-slate-950">
-              Workspace Settings
+              F.U.B.A.R. Settings
             </h2>
             <p className="text-xs text-slate-500">
-              Manage Google Drive folders, active files, Verified Career Notes, API credentials, and
-              spelling locale.
+              Formatted Uniquely to Beat Automated Recruiters · Manage Drive folders, Gemini model,
+              and preferences.
             </p>
           </div>
           <button
@@ -532,7 +545,7 @@ export function SettingsModal({
                     htmlFor="settings-gemini-key"
                     className="block text-xs font-semibold text-slate-800"
                   >
-                    Google Gemini API Key (gemini-2.5-flash)
+                    Google Gemini API Key
                   </label>
                   <input
                     id="settings-gemini-key"
@@ -543,6 +556,99 @@ export function SettingsModal({
                     autoComplete="off"
                     className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
                   />
+                </div>
+              </div>
+
+              {/* Gemini Model Selector (populated from /v1beta/models) + Custom Model ID input */}
+              <div className="rounded-md border border-slate-200 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-900">
+                      Gemini Model Selection
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Populated from <span className="font-mono">/v1beta/models</span>. Defaults to{' '}
+                      <span className="font-mono">{DEFAULT_GEMINI_MODEL}</span> with automatic Flash
+                      fallback on 404.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRefreshingModels || (!isSandbox && !geminiKeyInput.trim())}
+                    onClick={async () => {
+                      setLocalMsg(null);
+                      await onRefreshGeminiModels(geminiKeyInput.trim() || undefined);
+                      setLocalMsg('Refreshed available Gemini models.');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isRefreshingModels ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{isRefreshingModels ? 'Loading...' : 'Refresh Models'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="settings-gemini-model"
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      Gemini Model
+                    </label>
+                    <select
+                      id="settings-gemini-model"
+                      value={selectedModelInput}
+                      onChange={(e) => {
+                        setSelectedModelInput(e.target.value);
+                        setCustomModelInput('');
+                      }}
+                      className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                    >
+                      {(() => {
+                        const baseList = connectionStatus.availableGeminiModels ?? [];
+                        const ids = new Set<string>(baseList.map((m) => m.id));
+                        const options = [...baseList];
+                        if (!ids.has(DEFAULT_GEMINI_MODEL)) {
+                          options.unshift({
+                            id: DEFAULT_GEMINI_MODEL,
+                            displayName: 'Gemini 3.8 Flash (Default)',
+                          });
+                          ids.add(DEFAULT_GEMINI_MODEL);
+                        }
+                        if (selectedModelInput && !ids.has(selectedModelInput)) {
+                          options.unshift({
+                            id: selectedModelInput,
+                            displayName: `${selectedModelInput} (Saved)`,
+                          });
+                        }
+                        return options.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.id === m.displayName ? m.id : `${m.id} — ${m.displayName}`}
+                          </option>
+                        ));
+                      })()}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-custom-gemini-model"
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      Custom Model ID (Optional Override)
+                    </label>
+                    <input
+                      id="settings-custom-gemini-model"
+                      type="text"
+                      value={customModelInput}
+                      onChange={(e) => setCustomModelInput(e.target.value)}
+                      placeholder="e.g. gemini-3.8-flash"
+                      className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -571,12 +677,19 @@ export function SettingsModal({
                   type="button"
                   disabled={isBusy}
                   onClick={async () => {
+                    const effectiveModel =
+                      normalizeModelId(customModelInput) ||
+                      normalizeModelId(selectedModelInput) ||
+                      DEFAULT_GEMINI_MODEL;
                     await onSaveCredentialsAndLocale({
                       googleClientId: clientIdInput.trim(),
                       geminiApiKey: geminiKeyInput.trim(),
+                      geminiModel: effectiveModel,
                       spellingLocale: localeInput,
                     });
-                    setLocalMsg('Settings updated.');
+                    setSelectedModelInput(effectiveModel);
+                    setCustomModelInput('');
+                    setLocalMsg(`Settings saved (model: ${effectiveModel}).`);
                   }}
                   className="inline-flex items-center gap-2 rounded-md bg-accent-700 px-4 py-2 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50"
                 >

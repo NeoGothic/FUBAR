@@ -153,7 +153,7 @@ export async function createEditableGoogleDoc(
   title: string,
   htmlContent: string
 ): Promise<DriveFile> {
-  const boundary = `veritycv_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const boundary = `fubar_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const metadata = {
     name: title,
     mimeType: GOOGLE_DOC_MIME,

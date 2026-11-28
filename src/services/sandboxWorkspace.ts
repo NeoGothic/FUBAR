@@ -3,11 +3,18 @@ import type {
   CareerNoteEntry,
   DriveFile,
   ExportedDocsResult,
+  GeminiModelOption,
   JobInput,
   SpellingLocale,
   TailoredOutput,
   WorkspaceFolders,
 } from '../types';
+
+export const SANDBOX_GEMINI_MODELS: GeminiModelOption[] = [
+  { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash (Default)' },
+  { id: 'gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash Lite' },
+  { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' },
+];
 
 export const SANDBOX_USER = {
   emailAddress: 'preview.candidate@example.co.uk',

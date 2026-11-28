@@ -42,7 +42,7 @@ export function CareerNotesView({
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
             Confirmed answers to timeline gap checks, budget/team scopes, and clarifications live
-            here so VerityCV remembers them across every future application without repeating
+            here so F.U.B.A.R. remembers them across every future application without repeating
             questions.
           </p>
         </div>

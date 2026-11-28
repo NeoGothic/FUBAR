@@ -208,7 +208,7 @@ export function GeneratedOutputStep({
         <div
           role="tablist"
           aria-label="Generated document views"
-          className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+          className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-slate-200/70 p-1"
         >
           <button
             type="button"

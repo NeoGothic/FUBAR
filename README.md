@@ -1,12 +1,13 @@
-# VerityCV — Honest, ATS-Optimised CV & Cover Letter Tailoring Assistant
+# F.U.B.A.R. — Formatted Uniquely to Beat Automated Recruiters
 
-VerityCV is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web application integrated directly with **Google Drive** and **Google Gemini (`gemini-2.5-flash`)**. It requires **no backend server** and can be pushed directly to GitHub and deployed to **GitHub Pages**, **Cloudflare Pages**, or **Vercel**.
+**F.U.B.A.R.** (*Formatted Uniquely to Beat Automated Recruiters*) is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web application integrated directly with **Google Drive** and **Google Gemini (`gemini-3.8-flash`)**. It requires **no backend server** and can be pushed directly to GitHub and deployed to **GitHub Pages**, **Cloudflare Pages**, or **Vercel**.
 
 ---
 
 ## Key Capabilities
 
-- **Automatic Startup Access Check:** Verifies your Google OAuth Client ID, attempts silent Google Identity Services sign-in (`prompt: ''`), checks your OAuth token against `drive/v3/about?fields=user` and confirms `drive.file` + `drive.readonly` scopes, validates your free-tier Gemini API key (`gemini-2.5-flash`), and automatically reconnects to your existing Google Drive folders without creating duplicates.
+- **Automatic Startup Access Check & Dynamic Model Discovery:** Verifies your Google OAuth Client ID, attempts silent Google Identity Services sign-in (`prompt: ''`), checks your OAuth token against `drive/v3/about?fields=user` and confirms `drive.file` + `drive.readonly` scopes, validates your free-tier Gemini API key via `GET /v1beta/models` (defaulting to `gemini-3.8-flash` with automatic fallback to the newest available Flash model on `404`), and automatically reconnects to your existing Google Drive folders without creating duplicates.
+- **Configurable Gemini Model Selector:** Switch between any available model discovered from `/v1beta/models` or enter a custom model ID directly in **F.U.B.A.R. Settings** without editing code.
 - **Structured Google Drive Vault:** Organises everything cleanly inside a customisable Root Folder (default `Job Applications`):
   - `Current CV` — Master CVs (`.pdf` sent natively to Gemini as `inlineData`, `.docx` extracted via `mammoth`, `.txt`, `.md`, Google Docs).
   - `Writing Examples` — Your past cover letters, emails, or articles so cover letters reflect your genuine human tone, cadence, and spelling locale (default UK English).
@@ -20,7 +21,7 @@ VerityCV is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web 
 
 - **Zero hardcoded keys:** No API keys or OAuth client IDs are committed to the repository.
 - **Browser-local storage:** Users can paste their own Google OAuth 2.0 Web Client ID and free Gemini API key directly in the Setup Wizard (stored in browser `localStorage`).
-- **Free Google accounts supported:** Works with personal Gmail accounts and the free tier of Google Gemini (`gemini-2.5-flash`).
+- **Free Google accounts supported:** Works with personal Gmail accounts and the free tier of Google Gemini (`gemini-3.8-flash` with automatic Flash discovery).
 
 > **Note on Client-Side Keys:** Because this application is designed as a static site with no backend server, each user enters their own Gemini API key in their browser (`localStorage`). Never commit your personal `.env` file or hardcode a shared `VITE_GEMINI_API_KEY` into a public repository build.
 
@@ -32,7 +33,7 @@ VerityCV is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web 
 2. Navigate to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.
 3. Open **Google Auth Platform → Audience** (or **OAuth consent screen**):
    - Select **External** user type.
-   - Enter an app name (e.g., `VerityCV`) and your email address.
+   - Enter an app name (e.g., `F.U.B.A.R.`) and your email address.
    - Under **Test users**, add your own Google/Gmail email address (while in Testing mode, you do not need Google verification).
 4. Open **Clients → Create Client → Web application**:
    - Under **Authorised JavaScript origins**, add every origin where you will run the app:
@@ -48,7 +49,7 @@ VerityCV is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web 
 
 1. Visit [Google AI Studio API Keys](https://aistudio.google.com/apikey).
 2. Click **Create API key** in a free-tier project.
-3. Copy the key (`AIzaSy...`) and paste it into VerityCV's Setup Wizard (or Settings menu).
+3. Copy the key (`AIzaSy...`) and paste it into F.U.B.A.R.'s Setup Wizard (or Settings menu).
 
 ---
 
@@ -71,7 +72,7 @@ Open `http://localhost:3000`.
 ```bash
 git init
 git add .
-git commit -m "Initial commit: VerityCV client-side ATS CV & cover letter assistant"
+git commit -m "Initial commit: F.U.B.A.R. — Formatted Uniquely to Beat Automated Recruiters"
 git branch -M main
 git remote add origin https://github.com/<your-username>/<your-repo>.git
 git push -u origin main

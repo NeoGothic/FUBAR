@@ -1,15 +1,24 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, type GenerateContentResponse } from '@google/genai';
 import type {
   AuditResult,
   CareerNoteEntry,
+  GeminiModelOption,
   JobInput,
   ParsedSourceDocument,
   SpellingLocale,
   TailoredOutput,
 } from '../types';
 import { BANNED_AI_CLICHES, getLocaleLabel } from '../utils/docFormatter';
+import {
+  DEFAULT_GEMINI_MODEL,
+  filterGenerateContentModels,
+  isModelNotFoundError,
+  normalizeModelId,
+  pickBestFlashModel,
+  type RawGoogleModelEntry,
+} from '../utils/geminiModels';
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey: apiKey.trim() });
@@ -46,42 +55,198 @@ function buildSourceParts(label: string, docs: ParsedSourceDocument[]): ContentP
 }
 
 /**
- * Lightweight connectivity test for a user's free-tier Gemini API key using `gemini-2.5-flash`.
+ * Step 1 of two-step API key validation:
+ * Calls GET https://generativelanguage.googleapis.com/v1beta/models?key={apiKey}
+ * to validate the API key and return all available models supporting `generateContent`.
  */
-export async function verifyGeminiApiKey(
+export async function fetchAvailableGeminiModels(
   apiKey: string
-): Promise<{ valid: boolean; detail: string }> {
+): Promise<GeminiModelOption[]> {
   const trimmed = apiKey.trim();
   if (!trimmed) {
-    return { valid: false, detail: 'No Gemini API key configured.' };
+    throw new Error('No Gemini API key configured.');
   }
 
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(trimmed)}`
+  );
+
+  if (!res.ok) {
+    let apiMessage = `Gemini API returned HTTP ${res.status}.`;
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string; status?: string } };
+      if (errJson?.error?.message) {
+        apiMessage = errJson.error.message;
+      }
+    } catch {
+      // Keep default status text
+    }
+
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      throw new Error(
+        `Invalid or restricted Gemini API key (${apiMessage}). Check your key at aistudio.google.com/apikey.`
+      );
+    }
+    if (res.status === 429) {
+      throw new Error(
+        'Gemini free-tier rate limit reached momentarily. Please wait a moment and retry.'
+      );
+    }
+    throw new Error(apiMessage);
+  }
+
+  const data = (await res.json()) as { models?: RawGoogleModelEntry[] };
+  return filterGenerateContentModels(data.models ?? []);
+}
+
+/**
+ * Runs `ai.models.generateContent` against the requested model.
+ * If a 404 / NOT_FOUND error occurs, dynamically discovers available models from
+ * `/v1beta/models`, picks the newest available `flash` model, and retries once.
+ */
+async function generateContentWithFallback(
+  apiKey: string,
+  requestedModel: string,
+  request: {
+    contents: string | { parts: ContentPart[] };
+    config?: Record<string, unknown>;
+  },
+  onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void
+): Promise<{ response: GenerateContentResponse; resolvedModel: string }> {
+  const ai = createGeminiClient(apiKey);
+  const targetModel = normalizeModelId(requestedModel) || DEFAULT_GEMINI_MODEL;
+
   try {
-    const ai = createGeminiClient(trimmed);
     const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: 'Respond with the single word READY.',
+      model: targetModel,
+      contents: request.contents,
+      config: request.config,
     });
+    return { response, resolvedModel: targetModel };
+  } catch (err) {
+    if (!isModelNotFoundError(err)) {
+      throw err;
+    }
+
+    // Automatic 404 fallback via /v1beta/models
+    const discoveredModels = await fetchAvailableGeminiModels(apiKey);
+    const fallbackCandidates = discoveredModels.filter((m) => m.id !== targetModel);
+    const fallbackModel = pickBestFlashModel(fallbackCandidates, DEFAULT_GEMINI_MODEL);
+
+    if (!fallbackModel || fallbackModel === targetModel) {
+      throw err;
+    }
+
+    const retryResponse = await ai.models.generateContent({
+      model: fallbackModel,
+      contents: request.contents,
+      config: request.config,
+    });
+
+    onModelFallback?.(fallbackModel, discoveredModels);
+    return { response: retryResponse, resolvedModel: fallbackModel };
+  }
+}
+
+export interface GeminiVerificationResult {
+  valid: boolean;
+  detail: string;
+  resolvedModel: string;
+  availableModels: GeminiModelOption[];
+}
+
+/**
+ * Two-step API key validation and automatic model discovery:
+ * 1. Fetches `GET /v1beta/models?key={apiKey}` to validate the key and list `generateContent` models.
+ * 2. Uses `preferredModel` (default `gemini-3.8-flash`) if available, or falls back to the newest
+ *    available `flash` model, and confirms live generation via `@google/genai`.
+ */
+export async function verifyGeminiApiKey(
+  apiKey: string,
+  preferredModel: string = DEFAULT_GEMINI_MODEL
+): Promise<GeminiVerificationResult> {
+  const trimmed = apiKey.trim();
+  const normalizedPreferred = normalizeModelId(preferredModel) || DEFAULT_GEMINI_MODEL;
+
+  if (!trimmed) {
+    return {
+      valid: false,
+      detail: 'No Gemini API key configured.',
+      resolvedModel: normalizedPreferred,
+      availableModels: [],
+    };
+  }
+
+  let availableModels: GeminiModelOption[] = [];
+  try {
+    availableModels = await fetchAvailableGeminiModels(trimmed);
+  } catch (err) {
+    return {
+      valid: false,
+      detail: err instanceof Error ? err.message : 'Unable to verify Gemini API key.',
+      resolvedModel: normalizedPreferred,
+      availableModels: [],
+    };
+  }
+
+  const initialModel = pickBestFlashModel(availableModels, normalizedPreferred);
+  const fellBackBeforeTest = initialModel !== normalizedPreferred;
+
+  try {
+    let finalModel = initialModel;
+    const { response, resolvedModel } = await generateContentWithFallback(
+      trimmed,
+      initialModel,
+      { contents: 'Respond with the single word READY.' },
+      (fallback) => {
+        finalModel = fallback;
+      }
+    );
+    finalModel = resolvedModel;
+
     const text = (response.text ?? '').trim();
     if (!text) {
-      return { valid: false, detail: 'Gemini API returned an empty response.' };
+      return {
+        valid: false,
+        detail: `Gemini API returned an empty response from ${finalModel}.`,
+        resolvedModel: finalModel,
+        availableModels,
+      };
     }
-    return { valid: true, detail: `Connected (${GEMINI_MODEL})` };
+
+    return {
+      valid: true,
+      detail:
+        fellBackBeforeTest || finalModel !== normalizedPreferred
+          ? `Connected · ${finalModel} (auto-selected newest available Flash model)`
+          : `Connected · ${finalModel}`,
+      resolvedModel: finalModel,
+      availableModels,
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to verify Gemini API key.';
     if (msg.includes('API_KEY_INVALID') || msg.includes('400') || msg.includes('403')) {
       return {
         valid: false,
         detail: 'Invalid or restricted Gemini API key. Check your key at aistudio.google.com/apikey.',
+        resolvedModel: initialModel,
+        availableModels,
       };
     }
     if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
       return {
         valid: false,
         detail: 'Gemini free-tier rate limit reached momentarily. Please wait a moment and retry.',
+        resolvedModel: initialModel,
+        availableModels,
       };
     }
-    return { valid: false, detail: msg };
+    return {
+      valid: false,
+      detail: msg,
+      resolvedModel: initialModel,
+      availableModels,
+    };
   }
 }
 
@@ -91,14 +256,14 @@ export async function verifyGeminiApiKey(
 export async function runFactAndGapAudit(
   apiKey: string,
   params: {
+    model?: string;
     cvDocs: ParsedSourceDocument[];
     careerNotesText: string;
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
+    onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void;
   }
 ): Promise<AuditResult> {
-  const ai = createGeminiClient(apiKey);
-
   const systemInstruction = `You are a rigorous, strictly honest career auditor preparing a candidate's application.
 Spelling locale: ${getLocaleLabel(params.spellingLocale)}.
 
@@ -131,83 +296,87 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
     },
   ];
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: { parts },
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          candidateName: {
-            type: Type.STRING,
-            description: 'Full name extracted from the candidate CV.',
-          },
-          verifiedSummary: {
-            type: Type.STRING,
-            description:
-              'Concise 2-3 sentence factual summary of the candidate profile verified directly from CV and Career Notes.',
-          },
-          detectedGapsCount: {
-            type: Type.INTEGER,
-            description: 'Number of unexplained employment timeline gaps found.',
-          },
-          missingRequirementsCount: {
-            type: Type.INTEGER,
-            description: 'Number of essential or desirable job requirements not evidenced in CV.',
-          },
-          ambiguousItemsCount: {
-            type: Type.INTEGER,
-            description: 'Number of ambiguous dates, scope, or team sizes found.',
-          },
-          readyWithoutQuestions: {
-            type: Type.BOOLEAN,
-            description: 'True only if zero clarification questions are needed.',
-          },
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                category: {
-                  type: Type.STRING,
-                  description: 'One of: timeline_gap, missing_requirement, ambiguous_scope',
+  const { response } = await generateContentWithFallback(
+    apiKey,
+    params.model || DEFAULT_GEMINI_MODEL,
+    {
+      contents: { parts },
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            candidateName: {
+              type: Type.STRING,
+              description: 'Full name extracted from the candidate CV.',
+            },
+            verifiedSummary: {
+              type: Type.STRING,
+              description:
+                'Concise 2-3 sentence factual summary of the candidate profile verified directly from CV and Career Notes.',
+            },
+            detectedGapsCount: {
+              type: Type.INTEGER,
+              description: 'Number of unexplained employment timeline gaps found.',
+            },
+            missingRequirementsCount: {
+              type: Type.INTEGER,
+              description: 'Number of essential or desirable job requirements not evidenced in CV.',
+            },
+            ambiguousItemsCount: {
+              type: Type.INTEGER,
+              description: 'Number of ambiguous dates, scope, or team sizes found.',
+            },
+            readyWithoutQuestions: {
+              type: Type.BOOLEAN,
+              description: 'True only if zero clarification questions are needed.',
+            },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    description: 'One of: timeline_gap, missing_requirement, ambiguous_scope',
+                  },
+                  severity: {
+                    type: Type.STRING,
+                    description: 'One of: essential, desirable, clarification',
+                  },
+                  title: {
+                    type: Type.STRING,
+                    description: 'Short plain-text heading describing the gap or item.',
+                  },
+                  question: {
+                    type: Type.STRING,
+                    description: 'Specific, honest question to ask the candidate.',
+                  },
+                  contextFromSource: {
+                    type: Type.STRING,
+                    description: 'Exact brief quote or date reference from the CV or Job Description.',
+                  },
                 },
-                severity: {
-                  type: Type.STRING,
-                  description: 'One of: essential, desirable, clarification',
-                },
-                title: {
-                  type: Type.STRING,
-                  description: 'Short plain-text heading describing the gap or item.',
-                },
-                question: {
-                  type: Type.STRING,
-                  description: 'Specific, honest question to ask the candidate.',
-                },
-                contextFromSource: {
-                  type: Type.STRING,
-                  description: 'Exact brief quote or date reference from the CV or Job Description.',
-                },
+                required: ['id', 'category', 'severity', 'title', 'question', 'contextFromSource'],
               },
-              required: ['id', 'category', 'severity', 'title', 'question', 'contextFromSource'],
             },
           },
+          required: [
+            'candidateName',
+            'verifiedSummary',
+            'detectedGapsCount',
+            'missingRequirementsCount',
+            'ambiguousItemsCount',
+            'readyWithoutQuestions',
+            'questions',
+          ],
         },
-        required: [
-          'candidateName',
-          'verifiedSummary',
-          'detectedGapsCount',
-          'missingRequirementsCount',
-          'ambiguousItemsCount',
-          'readyWithoutQuestions',
-          'questions',
-        ],
       },
     },
-  });
+    params.onModelFallback
+  );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -251,6 +420,7 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
 export async function generateTailoredApplication(
   apiKey: string,
   params: {
+    model?: string;
     cvDocs: ParsedSourceDocument[];
     writingExampleDocs: ParsedSourceDocument[];
     careerNotesText: string;
@@ -258,10 +428,9 @@ export async function generateTailoredApplication(
     skippedQuestions: Array<{ title: string; question: string }>;
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
+    onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void;
   }
 ): Promise<TailoredOutput> {
-  const ai = createGeminiClient(apiKey);
-
   const systemInstruction = `You are an executive career writer who produces strictly honest, ATS-optimised CVs and authentically human cover letters.
 
 SPELLING & LOCALE:
@@ -323,151 +492,162 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
     },
   ];
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: { parts },
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          cv: {
-            type: Type.OBJECT,
-            properties: {
-              fullName: { type: Type.STRING },
-              headline: { type: Type.STRING },
-              contactLine: { type: Type.STRING },
-              professionalSummary: { type: Type.STRING },
-              coreCompetencies: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              experience: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    role: { type: Type.STRING },
-                    organisation: { type: Type.STRING },
-                    location: { type: Type.STRING },
-                    dates: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    achievements: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
+  const { response } = await generateContentWithFallback(
+    apiKey,
+    params.model || DEFAULT_GEMINI_MODEL,
+    {
+      contents: { parts },
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            cv: {
+              type: Type.OBJECT,
+              properties: {
+                fullName: { type: Type.STRING },
+                headline: { type: Type.STRING },
+                contactLine: { type: Type.STRING },
+                professionalSummary: { type: Type.STRING },
+                coreCompetencies: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                experience: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      role: { type: Type.STRING },
+                      organisation: { type: Type.STRING },
+                      location: { type: Type.STRING },
+                      dates: { type: Type.STRING },
+                      summary: { type: Type.STRING },
+                      achievements: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
                     },
+                    required: [
+                      'role',
+                      'organisation',
+                      'location',
+                      'dates',
+                      'summary',
+                      'achievements',
+                    ],
                   },
-                  required: ['role', 'organisation', 'location', 'dates', 'summary', 'achievements'],
                 },
-              },
-              education: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    qualification: { type: Type.STRING },
-                    institution: { type: Type.STRING },
-                    dates: { type: Type.STRING },
-                    details: { type: Type.STRING },
-                  },
-                  required: ['qualification', 'institution', 'dates'],
-                },
-              },
-              certifications: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: [
-              'fullName',
-              'headline',
-              'contactLine',
-              'professionalSummary',
-              'coreCompetencies',
-              'experience',
-              'education',
-              'certifications',
-            ],
-          },
-          coverLetter: {
-            type: Type.OBJECT,
-            properties: {
-              senderLine: { type: Type.STRING },
-              dateLine: { type: Type.STRING },
-              recipientLine: { type: Type.STRING },
-              subjectLine: { type: Type.STRING },
-              salutation: { type: Type.STRING },
-              paragraphs: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              signOff: { type: Type.STRING },
-              signatureName: { type: Type.STRING },
-            },
-            required: [
-              'senderLine',
-              'dateLine',
-              'recipientLine',
-              'subjectLine',
-              'salutation',
-              'paragraphs',
-              'signOff',
-              'signatureName',
-            ],
-          },
-          report: {
-            type: Type.OBJECT,
-            properties: {
-              matchedKeywords: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    keyword: { type: Type.STRING },
-                    evidenceInCv: { type: Type.STRING },
-                  },
-                  required: ['keyword', 'evidenceInCv'],
-                },
-              },
-              honestOmissions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    requirement: { type: Type.STRING },
-                    importance: {
-                      type: Type.STRING,
-                      description: 'essential or desirable',
+                education: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      qualification: { type: Type.STRING },
+                      institution: { type: Type.STRING },
+                      dates: { type: Type.STRING },
+                      details: { type: Type.STRING },
                     },
-                    reasonOmitted: { type: Type.STRING },
+                    required: ['qualification', 'institution', 'dates'],
                   },
-                  required: ['requirement', 'importance', 'reasonOmitted'],
+                },
+                certifications: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
               },
-              interviewTalkingPoints: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              voiceObservations: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              honestyStatement: { type: Type.STRING },
+              required: [
+                'fullName',
+                'headline',
+                'contactLine',
+                'professionalSummary',
+                'coreCompetencies',
+                'experience',
+                'education',
+                'certifications',
+              ],
             },
-            required: [
-              'matchedKeywords',
-              'honestOmissions',
-              'interviewTalkingPoints',
-              'voiceObservations',
-              'honestyStatement',
-            ],
+            coverLetter: {
+              type: Type.OBJECT,
+              properties: {
+                senderLine: { type: Type.STRING },
+                dateLine: { type: Type.STRING },
+                recipientLine: { type: Type.STRING },
+                subjectLine: { type: Type.STRING },
+                salutation: { type: Type.STRING },
+                paragraphs: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                signOff: { type: Type.STRING },
+                signatureName: { type: Type.STRING },
+              },
+              required: [
+                'senderLine',
+                'dateLine',
+                'recipientLine',
+                'subjectLine',
+                'salutation',
+                'paragraphs',
+                'signOff',
+                'signatureName',
+              ],
+            },
+            report: {
+              type: Type.OBJECT,
+              properties: {
+                matchedKeywords: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      keyword: { type: Type.STRING },
+                      evidenceInCv: { type: Type.STRING },
+                    },
+                    required: ['keyword', 'evidenceInCv'],
+                  },
+                },
+                honestOmissions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      requirement: { type: Type.STRING },
+                      importance: {
+                        type: Type.STRING,
+                        description: 'essential or desirable',
+                      },
+                      reasonOmitted: { type: Type.STRING },
+                    },
+                    required: ['requirement', 'importance', 'reasonOmitted'],
+                  },
+                },
+                interviewTalkingPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                voiceObservations: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                honestyStatement: { type: Type.STRING },
+              },
+              required: [
+                'matchedKeywords',
+                'honestOmissions',
+                'interviewTalkingPoints',
+                'voiceObservations',
+                'honestyStatement',
+              ],
+            },
           },
+          required: ['cv', 'coverLetter', 'report'],
         },
-        required: ['cv', 'coverLetter', 'report'],
       },
     },
-  });
+    params.onModelFallback
+  );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {

@@ -91,7 +91,7 @@ export function FolderOnboarding({
           Organise your Google Drive application vault
         </h1>
         <p className="mt-3 text-base leading-relaxed text-slate-600">
-          Choose a Root Folder name in Google Drive. VerityCV creates (or links to without
+          Choose a Root Folder name in Google Drive. F.U.B.A.R. creates (or links to without
           duplicating) three dedicated subfolders to store your master CVs, authentic writing
           samples, and verified career facts.
         </p>

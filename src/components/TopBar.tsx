@@ -1,5 +1,6 @@
 import { CheckCircle2, AlertCircle, Settings, ShieldCheck } from 'lucide-react';
 import type { ConnectionStatus, MainView } from '../types';
+import { BrandLogo } from './BrandLogo';
 
 interface TopBarProps {
   activeView: MainView;
@@ -32,14 +33,15 @@ export function TopBar({
 
   return (
     <div className="bg-white border-b border-slate-200">
-      {/* Strict 3-zone Top Bar Contract */}
-      <header className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 lg:px-8">
+      {/* Top Bar with F.U.B.A.R. BrandLogo lockup */}
+      <header className="mx-auto flex min-h-16 max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-4 py-2.5 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={() => onSelectView('studio')}
-          className="text-lg font-bold tracking-tight text-slate-950 hover:text-accent-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-700 whitespace-nowrap shrink-0"
+          aria-label="F.U.B.A.R. — Formatted Uniquely to Beat Automated Recruiters"
+          className="min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-700"
         >
-          VerityCV
+          <BrandLogo variant="compact" />
         </button>
 
         <nav
@@ -190,9 +192,9 @@ export function TopBar({
               <span className="font-semibold text-slate-800 whitespace-nowrap">Gemini API:</span>
               <span className="text-slate-700">
                 {isSandbox
-                  ? 'Local Preview Engine (Sample Data)'
+                  ? `Local Preview Engine · ${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'}`
                   : geminiConnected
-                    ? 'Connected · gemini-2.5-flash'
+                    ? `Connected · ${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'}`
                     : 'API key required'}
               </span>
             </div>
