@@ -1,0 +1,621 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  FolderSync,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  ConnectionStatus,
+  DriveFile,
+  SpellingLocale,
+} from '../types';
+import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
+import { formatFileSize } from '../utils/folderName';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  connectionStatus: ConnectionStatus;
+  cvFiles: DriveFile[];
+  writingFiles: DriveFile[];
+  availableFolders: DriveFile[];
+  careerNotesContent: string;
+  isSandbox: boolean;
+  isBusy: boolean;
+  onClose: () => void;
+  onSaveCredentialsAndLocale: (payload: {
+    googleClientId: string;
+    geminiApiKey: string;
+    spellingLocale: SpellingLocale;
+  }) => Promise<void>;
+  onRelinkRootFolder: (rootName: string, existingFolderId?: string) => Promise<void>;
+  onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
+  onToggleFile: (fileId: string, bucket: 'cv' | 'writing') => void;
+  onRequestDeleteFile: (file: DriveFile, bucket: 'cv' | 'writing') => void;
+  onRequestSaveNotes: (nextNotes: string) => void;
+  onRecheckPermissions: () => Promise<void>;
+  onSignOut: () => void;
+}
+
+type SettingsTab = 'folders_files' | 'career_notes' | 'connections';
+
+export function SettingsModal({
+  open,
+  settings,
+  connectionStatus,
+  cvFiles,
+  writingFiles,
+  availableFolders,
+  careerNotesContent,
+  isSandbox,
+  isBusy,
+  onClose,
+  onSaveCredentialsAndLocale,
+  onRelinkRootFolder,
+  onUploadFile,
+  onToggleFile,
+  onRequestDeleteFile,
+  onRequestSaveNotes,
+  onRecheckPermissions,
+  onSignOut,
+}: SettingsModalProps) {
+  const [tab, setTab] = useState<SettingsTab>('folders_files');
+  const [rootNameInput, setRootNameInput] = useState(settings.rootFolderName);
+  const [selectedExistingFolderId, setSelectedExistingFolderId] = useState('');
+  const [clientIdInput, setClientIdInput] = useState(settings.googleClientId);
+  const [geminiKeyInput, setGeminiKeyInput] = useState(settings.geminiApiKey);
+  const [localeInput, setLocaleInput] = useState<SpellingLocale>(settings.spellingLocale);
+  const [notesDraft, setNotesDraft] = useState(careerNotesContent);
+  const [localMsg, setLocalMsg] = useState<string | null>(null);
+
+  const cvUploadRef = useRef<HTMLInputElement | null>(null);
+  const writingUploadRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setRootNameInput(settings.folders?.rootFolderName || settings.rootFolderName);
+    setClientIdInput(settings.googleClientId);
+    setGeminiKeyInput(settings.geminiApiKey);
+    setLocaleInput(settings.spellingLocale);
+    setNotesDraft(careerNotesContent);
+    setLocalMsg(null);
+  }, [open, settings, careerNotesContent]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleFileUpload = async (files: FileList | null, bucket: 'cv' | 'writing') => {
+    if (!files || files.length === 0) return;
+    const invalid = Array.from(files).filter((f) => !isSupportedUploadFile(f));
+    if (invalid.length > 0) {
+      setLocalMsg(`Unsupported file format: ${invalid.map((f) => f.name).join(', ')}`);
+      return;
+    }
+    setLocalMsg(null);
+    await onUploadFile(files, bucket);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-6 py-4">
+          <div>
+            <h2 id="settings-modal-title" className="text-lg font-bold text-slate-950">
+              Workspace Settings
+            </h2>
+            <p className="text-xs text-slate-500">
+              Manage Google Drive folders, active files, Verified Career Notes, API credentials, and
+              spelling locale.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Settings Tab Bar */}
+        <div className="border-b border-slate-200 bg-slate-50 px-6">
+          <div role="tablist" aria-label="Settings sections" className="flex gap-6 overflow-x-auto">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'folders_files'}
+              onClick={() => setTab('folders_files')}
+              className={`border-b-2 py-3 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                tab === 'folders_files'
+                  ? 'border-accent-700 text-slate-950'
+                  : 'border-transparent text-slate-600 hover:text-slate-950'
+              }`}
+            >
+              Drive Folders &amp; Files
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'career_notes'}
+              onClick={() => setTab('career_notes')}
+              className={`border-b-2 py-3 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                tab === 'career_notes'
+                  ? 'border-accent-700 text-slate-950'
+                  : 'border-transparent text-slate-600 hover:text-slate-950'
+              }`}
+            >
+              Verified Career Notes
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'connections'}
+              onClick={() => setTab('connections')}
+              className={`border-b-2 py-3 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                tab === 'connections'
+                  ? 'border-accent-700 text-slate-950'
+                  : 'border-transparent text-slate-600 hover:text-slate-950'
+              }`}
+            >
+              Credentials, Permissions &amp; Locale
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {localMsg && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-800">
+              {localMsg}
+            </div>
+          )}
+
+          {tab === 'folders_files' && (
+            <div className="space-y-6">
+              {/* Root & Subfolders Re-link */}
+              <div className="rounded-md border border-slate-200 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-950">
+                    Google Drive Folder Links
+                  </h3>
+                  {settings.folders?.rootFolderLink && (
+                    <a
+                      href={settings.folders.rootFolderLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-accent-700 hover:underline"
+                    >
+                      <span>Open Root Folder</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+
+                {settings.folders && (
+                  <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                    <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-slate-500">Root Folder:</span>{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {settings.folders.rootFolderName}
+                      </span>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-slate-500">Current CV:</span>{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {settings.folders.cvFolderName}
+                      </span>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-slate-500">Writing Examples:</span>{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {settings.folders.writingFolderName}
+                      </span>
+                    </div>
+                    <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-slate-500">Career Notes:</span>{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {settings.folders.notesFolderName}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="settings-root-name"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Change or Re-link Root Folder Name
+                    </label>
+                    <input
+                      id="settings-root-name"
+                      type="text"
+                      value={rootNameInput}
+                      onChange={(e) => setRootNameInput(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                    />
+                  </div>
+
+                  {availableFolders.length > 0 && (
+                    <div>
+                      <label
+                        htmlFor="settings-existing-folder"
+                        className="block text-xs font-semibold text-slate-700"
+                      >
+                        Or Pick an Existing Drive Folder
+                      </label>
+                      <select
+                        id="settings-existing-folder"
+                        value={selectedExistingFolderId}
+                        onChange={(e) => {
+                          setSelectedExistingFolderId(e.target.value);
+                          const match = availableFolders.find((f) => f.id === e.target.value);
+                          if (match) setRootNameInput(match.name);
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                      >
+                        <option value="">-- Select folder from Drive --</option>
+                        {availableFolders.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void onRelinkRootFolder(
+                        rootNameInput.trim() || 'Job Applications',
+                        selectedExistingFolderId || undefined
+                      )
+                    }
+                    className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Re-link / Verify Folders</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Current CV & Writing Examples File Management */}
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                <div className="rounded-md border border-slate-200 p-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <h3 className="text-sm font-semibold text-slate-950">
+                      Current CV ({cvFiles.length})
+                    </h3>
+                    <input
+                      ref={cvUploadRef}
+                      type="file"
+                      multiple
+                      accept=".pdf,.docx,.txt,.md"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleFileUpload(e.target.files, 'cv');
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => cvUploadRef.current?.click()}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Upload</span>
+                    </button>
+                  </div>
+                  <div className="mt-2 divide-y divide-slate-100">
+                    {cvFiles.length === 0 ? (
+                      <p className="py-4 text-xs text-slate-500">No files uploaded.</p>
+                    ) : (
+                      cvFiles.map((file) => {
+                        const active = settings.activeCvFileIds.includes(file.id);
+                        return (
+                          <div
+                            key={file.id}
+                            className="flex items-center justify-between gap-2 py-2.5"
+                          >
+                            <label className="flex min-w-0 cursor-pointer items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={active}
+                                onChange={() => onToggleFile(file.id, 'cv')}
+                                className="h-4 w-4 rounded border-slate-300 text-accent-700"
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-medium text-slate-900">
+                                  {file.name}
+                                </p>
+                                <p className="font-mono text-[11px] text-slate-500">
+                                  {getFileBadgeLabel(file.mimeType, file.name)} ·{' '}
+                                  {formatFileSize(file.size)}
+                                </p>
+                              </div>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteFile(file, 'cv')}
+                              aria-label={`Remove ${file.name}`}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-slate-200 p-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <h3 className="text-sm font-semibold text-slate-950">
+                      Writing Examples ({writingFiles.length})
+                    </h3>
+                    <input
+                      ref={writingUploadRef}
+                      type="file"
+                      multiple
+                      accept=".pdf,.docx,.txt,.md"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleFileUpload(e.target.files, 'writing');
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => writingUploadRef.current?.click()}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Upload</span>
+                    </button>
+                  </div>
+                  <div className="mt-2 divide-y divide-slate-100">
+                    {writingFiles.length === 0 ? (
+                      <p className="py-4 text-xs text-slate-500">No writing samples uploaded.</p>
+                    ) : (
+                      writingFiles.map((file) => {
+                        const active = settings.activeWritingFileIds.includes(file.id);
+                        return (
+                          <div
+                            key={file.id}
+                            className="flex items-center justify-between gap-2 py-2.5"
+                          >
+                            <label className="flex min-w-0 cursor-pointer items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={active}
+                                onChange={() => onToggleFile(file.id, 'writing')}
+                                className="h-4 w-4 rounded border-slate-300 text-accent-700"
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-medium text-slate-900">
+                                  {file.name}
+                                </p>
+                                <p className="font-mono text-[11px] text-slate-500">
+                                  {getFileBadgeLabel(file.mimeType, file.name)} ·{' '}
+                                  {formatFileSize(file.size)}
+                                </p>
+                              </div>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteFile(file, 'writing')}
+                              aria-label={`Remove ${file.name}`}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'career_notes' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-950">
+                    Verified Career Notes Google Doc
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Edit your confirmed facts here or open the document directly in Google Docs.
+                  </p>
+                </div>
+                {settings.folders?.careerNotesDocLink && (
+                  <a
+                    href={settings.folders.careerNotesDocLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50"
+                  >
+                    <span>Open in Google Docs</span>
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+
+              <textarea
+                rows={12}
+                aria-label="Edit Verified Career Notes"
+                value={notesDraft}
+                onChange={(e) => setNotesDraft(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3.5 py-2.5 font-mono text-xs leading-relaxed text-slate-900 focus:border-accent-700 focus:outline-none"
+              />
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={isBusy || notesDraft.trim() === careerNotesContent.trim()}
+                  onClick={() => onRequestSaveNotes(notesDraft)}
+                  className="inline-flex items-center gap-2 rounded-md bg-accent-700 px-4 py-2 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Save to Verified Career Notes</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'connections' && (
+            <div className="space-y-6">
+              <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 space-y-1">
+                <p>
+                  <strong className="text-slate-900">Google Drive:</strong>{' '}
+                  {connectionStatus.driveAuthDetail}
+                </p>
+                <p>
+                  <strong className="text-slate-900">Gemini API:</strong>{' '}
+                  {connectionStatus.geminiDetail}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="settings-client-id"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Google OAuth 2.0 Web Client ID
+                  </label>
+                  <input
+                    id="settings-client-id"
+                    type="text"
+                    value={clientIdInput}
+                    onChange={(e) => setClientIdInput(e.target.value)}
+                    placeholder="...apps.googleusercontent.com"
+                    className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="settings-gemini-key"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Google Gemini API Key (gemini-2.5-flash)
+                  </label>
+                  <input
+                    id="settings-gemini-key"
+                    type="password"
+                    value={geminiKeyInput}
+                    onChange={(e) => setGeminiKeyInput(e.target.value)}
+                    placeholder="AIzaSy..."
+                    autoComplete="off"
+                    className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="max-w-xs">
+                <label
+                  htmlFor="settings-spelling-locale"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Spelling Locale
+                </label>
+                <select
+                  id="settings-spelling-locale"
+                  value={localeInput}
+                  onChange={(e) => setLocaleInput(e.target.value as SpellingLocale)}
+                  className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-accent-700 focus:outline-none"
+                >
+                  <option value="en-GB">UK English (Default)</option>
+                  <option value="en-US">US English</option>
+                  <option value="en-AU">Australian English</option>
+                  <option value="en-CA">Canadian English</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    await onSaveCredentialsAndLocale({
+                      googleClientId: clientIdInput.trim(),
+                      geminiApiKey: geminiKeyInput.trim(),
+                      spellingLocale: localeInput,
+                    });
+                    setLocalMsg('Settings updated.');
+                  }}
+                  className="inline-flex items-center gap-2 rounded-md bg-accent-700 px-4 py-2 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50"
+                >
+                  {isBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>Save &amp; Verify Settings</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    await onRecheckPermissions();
+                    setLocalMsg('Drive permission and Gemini connectivity check completed.');
+                  }}
+                  className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Re-run Drive Permission Check</span>
+                </button>
+
+                {!isSandbox && connectionStatus.driveAuthState === 'passed' && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Sign Out Google</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1215 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import type {
+  ApplicationRecord,
+  AppSettings,
+  AuditResult,
+  CareerNoteEntry,
+  ConnectionStatus,
+  DriveFile,
+  ExportedDocsResult,
+  JobInput,
+  MainView,
+  ParsedSourceDocument,
+  QuestionResponse,
+  SpellingLocale,
+  TailoredOutput,
+  WorkflowStep,
+  WorkspaceFolders,
+} from './types';
+import {
+  loadApplicationHistory,
+  loadSettings,
+  saveActiveCvFileIds,
+  saveActiveWritingFileIds,
+  saveApplicationRecord,
+  saveGeminiApiKey,
+  saveGoogleClientId,
+  saveRootFolderName,
+  saveSpellingLocale,
+  saveWorkspaceFolders,
+} from './utils/storage';
+import {
+  buildApplicationFolderName,
+  formatDefaultDate,
+  validateJobInput,
+} from './utils/folderName';
+import { formatCareerNotesAppend } from './utils/docFormatter';
+import {
+  attemptSilentGoogleAuth,
+  requestGoogleAccessToken,
+  signOutGoogle,
+  validateDriveToken,
+} from './services/googleAuth';
+import {
+  deleteDriveFile,
+  detectExistingWorkspaceFolders,
+  exportTailoredDocsToDrive,
+  listDriveFolders,
+  listFolderFiles,
+  readCareerNotesDoc,
+  readDriveSourceDocument,
+  setupWorkspaceFolders,
+  updateCareerNotesDoc,
+  uploadFileToFolder,
+} from './services/googleDrive';
+import {
+  generateTailoredApplication,
+  runFactAndGapAudit,
+  verifyGeminiApiKey,
+} from './services/geminiService';
+import {
+  createSandboxExportResult,
+  generateSandboxTailoredOutput,
+  runSandboxAudit,
+  SANDBOX_CV_FILES,
+  SANDBOX_FOLDERS,
+  SANDBOX_INITIAL_CAREER_NOTES,
+  SANDBOX_SAMPLE_JOB,
+  SANDBOX_USER,
+  SANDBOX_WRITING_FILES,
+} from './services/sandboxWorkspace';
+import { TopBar } from './components/TopBar';
+import { ConnectionWizard } from './components/ConnectionWizard';
+import { FolderOnboarding } from './components/FolderOnboarding';
+import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { JobDetailsStep } from './components/JobDetailsStep';
+import { AuditGateStep } from './components/AuditGateStep';
+import { GeneratedOutputStep } from './components/GeneratedOutputStep';
+import { DriveVaultView } from './components/DriveVaultView';
+import { CareerNotesView } from './components/CareerNotesView';
+import { SettingsModal } from './components/SettingsModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
+
+type Stage = 'wizard' | 'folder_onboarding' | 'workspace';
+
+interface PendingConfirmation {
+  title: string;
+  description: string;
+  items?: string[];
+  confirmLabel: string;
+  destructive?: boolean;
+  action: () => Promise<void>;
+}
+
+const INITIAL_CONNECTION_STATUS: ConnectionStatus = {
+  oauthClientIdState: 'checking',
+  oauthClientIdDetail: 'Checking environment variables and local storage...',
+  driveAuthState: 'checking',
+  driveAuthDetail: 'Checking cached OAuth session and Google Identity Services...',
+  driveUser: null,
+  grantedScopes: [],
+  hasRequiredScopes: false,
+  geminiState: 'checking',
+  geminiDetail: 'Checking Gemini API key and gemini-2.5-flash connectivity...',
+  foldersState: 'checking',
+  foldersDetail: 'Waiting for Google Drive connection...',
+};
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>(
+    INITIAL_CONNECTION_STATUS
+  );
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [stage, setStage] = useState<Stage>('wizard');
+  const [isSandbox, setIsSandbox] = useState(false);
+
+  const [activeView, setActiveView] = useState<MainView>('studio');
+  const [workflowStep, setWorkflowStep] = useState<WorkflowStep>('job_details');
+
+  // Drive Vault state
+  const [cvFiles, setCvFiles] = useState<DriveFile[]>([]);
+  const [writingFiles, setWritingFiles] = useState<DriveFile[]>([]);
+  const [availableFolders, setAvailableFolders] = useState<DriveFile[]>([]);
+  const [careerNotesContent, setCareerNotesContent] = useState('');
+  const [applicationHistory, setApplicationHistory] = useState<ApplicationRecord[]>(() =>
+    loadApplicationHistory()
+  );
+
+  // Job Application Workflow state
+  const [jobInput, setJobInput] = useState<JobInput>({
+    jobTitle: '',
+    date: formatDefaultDate(),
+    jobSource: '',
+    jobDescription: '',
+  });
+  const [jobErrors, setJobErrors] = useState<Record<string, string>>({});
+  const [auditResult, setAuditResult] = useState<AuditResult | null>(null);
+  const [questionResponses, setQuestionResponses] = useState<Record<string, QuestionResponse>>({});
+  const [tailoredOutput, setTailoredOutput] = useState<TailoredOutput | null>(null);
+  const [exportedDocs, setExportedDocs] = useState<ExportedDocsResult | null>(null);
+
+  // UI feedback & loading states
+  const [isCheckingStartup, setIsCheckingStartup] = useState(true);
+  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [isTestingGemini, setIsTestingGemini] = useState(false);
+  const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
+  const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
+  const [isUploadingCv, setIsUploadingCv] = useState(false);
+  const [isUploadingWriting, setIsUploadingWriting] = useState(false);
+  const [isLoadingNotes, setIsLoadingNotes] = useState(false);
+  const [isSavingNotes, setIsSavingNotes] = useState(false);
+  const [isAuditing, setIsAuditing] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmation | null>(null);
+  const [isConfirmBusy, setIsConfirmBusy] = useState(false);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const hydrateDriveFolderData = useCallback(
+    async (token: string, folders: WorkspaceFolders) => {
+      setIsRefreshingDrive(true);
+      setIsLoadingNotes(true);
+      try {
+        const [listedCv, listedWriting, notesText, rootDirs] = await Promise.all([
+          listFolderFiles(token, folders.cvFolderId),
+          listFolderFiles(token, folders.writingFolderId),
+          readCareerNotesDoc(token, folders.careerNotesDocId).catch(() => ''),
+          listDriveFolders(token).catch(() => []),
+        ]);
+
+        setCvFiles(listedCv);
+        setWritingFiles(listedWriting);
+        setCareerNotesContent(notesText);
+        setAvailableFolders(rootDirs);
+
+        setSettings((prev) => {
+          const validCvIds = prev.activeCvFileIds.filter((id) =>
+            listedCv.some((f) => f.id === id)
+          );
+          const nextCvIds =
+            validCvIds.length > 0 ? validCvIds : listedCv.map((f) => f.id);
+
+          const validWritingIds = prev.activeWritingFileIds.filter((id) =>
+            listedWriting.some((f) => f.id === id)
+          );
+          const nextWritingIds =
+            validWritingIds.length > 0 ? validWritingIds : listedWriting.map((f) => f.id);
+
+          saveActiveCvFileIds(nextCvIds);
+          saveActiveWritingFileIds(nextWritingIds);
+          return {
+            ...prev,
+            folders,
+            rootFolderName: folders.rootFolderName,
+            activeCvFileIds: nextCvIds,
+            activeWritingFileIds: nextWritingIds,
+          };
+        });
+      } finally {
+        setIsRefreshingDrive(false);
+        setIsLoadingNotes(false);
+      }
+    },
+    []
+  );
+
+  const enterSandboxPreview = useCallback(() => {
+    setIsSandbox(true);
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setConnectionStatus({
+      oauthClientIdState: 'passed',
+      oauthClientIdDetail: 'Local Preview mode active',
+      driveAuthState: 'passed',
+      driveAuthDetail: 'Preview account connected (sample virtual Drive)',
+      driveUser: SANDBOX_USER,
+      grantedScopes: [
+        'https://www.googleapis.com/auth/drive.file',
+        'https://www.googleapis.com/auth/drive.readonly',
+      ],
+      hasRequiredScopes: true,
+      geminiState: 'passed',
+      geminiDetail: 'Local Preview tailoring engine ready',
+      foldersState: 'passed',
+      foldersDetail: 'Linked to Job Applications (sample folders)',
+    });
+    setSettings((prev) => ({
+      ...prev,
+      rootFolderName: SANDBOX_FOLDERS.rootFolderName,
+      folders: SANDBOX_FOLDERS,
+      activeCvFileIds: SANDBOX_CV_FILES.map((f) => f.id),
+      activeWritingFileIds: SANDBOX_WRITING_FILES.map((f) => f.id),
+    }));
+    setCvFiles(SANDBOX_CV_FILES);
+    setWritingFiles(SANDBOX_WRITING_FILES);
+    setAvailableFolders([]);
+    setCareerNotesContent(SANDBOX_INITIAL_CAREER_NOTES);
+    setStage('workspace');
+    setActiveView('studio');
+    setWorkflowStep('job_details');
+    setIsCheckingStartup(false);
+  }, []);
+
+  /**
+   * Automatic Startup Access Check (Section 1):
+   * 1. Check OAuth Client ID (env or localStorage).
+   * 2. Attempt silent GIS acquisition (`prompt: ''`) or validate cached token against `drive/v3/about?fields=user` + required scopes.
+   * 3. Check Gemini API key (env or localStorage) with lightweight `gemini-2.5-flash` check.
+   * 4. If both valid, detect existing Root Folder + subfolders automatically without creating duplicates.
+   */
+  const runStartupAccessCheck = useCallback(
+    async (overrideSettings?: Partial<AppSettings>, existingToken?: string | null) => {
+      setIsCheckingStartup(true);
+      setErrorBanner(null);
+
+      const current = { ...settingsRef.current, ...overrideSettings };
+      const clientId = current.googleClientId.trim();
+      const geminiKey = current.geminiApiKey.trim();
+
+      const nextStatus: ConnectionStatus = {
+        oauthClientIdState: clientId ? 'passed' : 'action_required',
+        oauthClientIdDetail: clientId
+          ? `Configured (${clientId.slice(0, 18)}...)`
+          : 'Not set. Enter your Google OAuth 2.0 Web Client ID below or set VITE_GOOGLE_CLIENT_ID.',
+        driveAuthState: clientId ? 'checking' : 'action_required',
+        driveAuthDetail: clientId
+          ? 'Checking existing Google Drive authorisation...'
+          : 'Sign in with Google after entering a Client ID.',
+        driveUser: null,
+        grantedScopes: [],
+        hasRequiredScopes: false,
+        geminiState: geminiKey ? 'checking' : 'action_required',
+        geminiDetail: geminiKey
+          ? 'Testing gemini-2.5-flash connectivity...'
+          : 'Not set. Paste a free Gemini API key from Google AI Studio.',
+        foldersState: 'action_required',
+        foldersDetail: 'Waiting for Google Drive and Gemini verification.',
+      };
+      setConnectionStatus(nextStatus);
+
+      // Run Drive silent check and Gemini verification concurrently
+      const drivePromise = (async () => {
+        if (!clientId) {
+          return { token: null as string | null, valid: false, validation: null };
+        }
+        if (existingToken) {
+          const validation = await validateDriveToken(existingToken);
+          if (validation.valid && validation.hasRequiredScopes) {
+            return { token: existingToken, valid: true, validation };
+          }
+        }
+        const silent = await attemptSilentGoogleAuth(clientId);
+        if (silent) {
+          return {
+            token: silent.accessToken,
+            valid: silent.validation.valid && silent.validation.hasRequiredScopes,
+            validation: silent.validation,
+          };
+        }
+        return { token: null, valid: false, validation: null };
+      })();
+
+      const geminiPromise = geminiKey
+        ? verifyGeminiApiKey(geminiKey)
+        : Promise.resolve({
+            valid: false,
+            detail: 'Not set. Paste a free Gemini API key from aistudio.google.com/apikey.',
+          });
+
+      const [driveRes, geminiRes] = await Promise.all([drivePromise, geminiPromise]);
+
+      if (driveRes.token && driveRes.validation) {
+        setAccessToken(driveRes.token);
+        nextStatus.driveUser = driveRes.validation.user;
+        nextStatus.grantedScopes = driveRes.validation.grantedScopes;
+        nextStatus.hasRequiredScopes = driveRes.validation.hasRequiredScopes;
+        if (driveRes.valid) {
+          nextStatus.driveAuthState = 'passed';
+          nextStatus.driveAuthDetail = `Signed in as ${driveRes.validation.user?.emailAddress} with drive.file and drive.readonly.`;
+        } else {
+          nextStatus.driveAuthState = 'action_required';
+          nextStatus.driveAuthDetail =
+            driveRes.validation.error ||
+            'Please grant both drive.file and drive.readonly permissions.';
+        }
+      } else if (clientId) {
+        nextStatus.driveAuthState = 'action_required';
+        nextStatus.driveAuthDetail =
+          'No active session found. Click "Sign in with Google" to grant Drive access.';
+      }
+
+      nextStatus.geminiState = geminiRes.valid ? 'passed' : geminiKey ? 'error' : 'action_required';
+      nextStatus.geminiDetail = geminiRes.detail;
+
+      // Step 4: If both Google Drive and Gemini are valid, check for existing folders automatically
+      if (driveRes.valid && driveRes.token && geminiRes.valid) {
+        nextStatus.foldersState = 'checking';
+        nextStatus.foldersDetail = `Checking Google Drive for "${current.rootFolderName}" and subfolders...`;
+        setConnectionStatus({ ...nextStatus });
+
+        try {
+          const detected = await detectExistingWorkspaceFolders(
+            driveRes.token,
+            current.rootFolderName,
+            current.folders
+          );
+          if (detected) {
+            saveWorkspaceFolders(detected);
+            nextStatus.foldersState = 'passed';
+            nextStatus.foldersDetail = `Reconnected automatically to "${detected.rootFolderName}" (Current CV, Writing Examples, Career Notes).`;
+            setConnectionStatus({ ...nextStatus });
+            await hydrateDriveFolderData(driveRes.token, detected);
+            setStage('workspace');
+          } else {
+            nextStatus.foldersState = 'action_required';
+            nextStatus.foldersDetail =
+              'No existing workspace folders found yet. Complete folder setup on the next step.';
+            setConnectionStatus({ ...nextStatus });
+            setStage('folder_onboarding');
+          }
+        } catch (err) {
+          nextStatus.foldersState = 'error';
+          nextStatus.foldersDetail =
+            err instanceof Error ? err.message : 'Unable to inspect Drive folders.';
+          setConnectionStatus({ ...nextStatus });
+          setStage('folder_onboarding');
+        }
+      } else {
+        nextStatus.foldersState = 'action_required';
+        nextStatus.foldersDetail =
+          'Will auto-detect existing Drive folders once Google Drive and Gemini are connected.';
+        setConnectionStatus({ ...nextStatus });
+        setStage('wizard');
+      }
+
+      setIsCheckingStartup(false);
+    },
+    [hydrateDriveFolderData]
+  );
+
+  // Trigger startup check or ?autostart=1 preview on initial mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      enterSandboxPreview();
+      return;
+    }
+    void runStartupAccessCheck();
+  }, [enterSandboxPreview, runStartupAccessCheck]);
+
+  // Reset viewport scroll to top on step/view/stage transitions so primary actions stay above the fold
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [stage, activeView, workflowStep]);
+
+  const handleSaveClientId = (clientId: string) => {
+    saveGoogleClientId(clientId);
+    setSettings((prev) => ({ ...prev, googleClientId: clientId }));
+    setConnectionStatus((prev) => ({
+      ...prev,
+      oauthClientIdState: clientId ? 'passed' : 'action_required',
+      oauthClientIdDetail: clientId
+        ? `Configured (${clientId.slice(0, 18)}...)`
+        : 'Not set.',
+    }));
+  };
+
+  const handleSignInGoogle = async (clientId: string) => {
+    setIsSigningInGoogle(true);
+    setErrorBanner(null);
+    try {
+      const tokenRes = await requestGoogleAccessToken(clientId, {
+        silent: false,
+        forceConsent: true,
+      });
+      const validation = await validateDriveToken(tokenRes.accessToken, tokenRes.scope);
+      if (!validation.valid) {
+        throw new Error(validation.error || 'Token validation against Google Drive failed.');
+      }
+      if (!validation.hasRequiredScopes) {
+        throw new Error(
+          'Please check both Google Drive permission boxes (drive.file and drive.readonly) on the Google consent screen.'
+        );
+      }
+
+      setAccessToken(tokenRes.accessToken);
+      setIsSandbox(false);
+      await runStartupAccessCheck({ googleClientId: clientId }, tokenRes.accessToken);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setIsSigningInGoogle(false);
+    }
+  };
+
+  const handleSaveAndVerifyGemini = async (apiKey: string) => {
+    setIsTestingGemini(true);
+    setErrorBanner(null);
+    try {
+      saveGeminiApiKey(apiKey);
+      setSettings((prev) => ({ ...prev, geminiApiKey: apiKey }));
+      const check = await verifyGeminiApiKey(apiKey);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        geminiState: check.valid ? 'passed' : 'error',
+        geminiDetail: check.detail,
+      }));
+      if (!check.valid) {
+        setErrorBanner(check.detail);
+        return;
+      }
+      if (accessToken && connectionStatus.driveAuthState === 'passed') {
+        await runStartupAccessCheck({ geminiApiKey: apiKey }, accessToken);
+      }
+    } finally {
+      setIsTestingGemini(false);
+    }
+  };
+
+  const handleCreateOrVerifyFolders = async (rootName: string, existingRootId?: string) => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    saveRootFolderName(rootName);
+
+    if (isSandbox) {
+      const updatedFolders: WorkspaceFolders = {
+        ...SANDBOX_FOLDERS,
+        rootFolderName: rootName,
+      };
+      setSettings((prev) => ({ ...prev, rootFolderName: rootName, folders: updatedFolders }));
+      setSuccessBanner(`Preview workspace root folder updated to "${rootName}".`);
+      return;
+    }
+
+    if (!accessToken) {
+      setErrorBanner('Please sign in with Google Drive first.');
+      return;
+    }
+
+    setIsSettingUpFolders(true);
+    try {
+      const folders = await setupWorkspaceFolders(accessToken, rootName, existingRootId);
+      saveWorkspaceFolders(folders);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        foldersState: 'passed',
+        foldersDetail: `Linked to "${folders.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
+      }));
+      await hydrateDriveFolderData(accessToken, folders);
+      setSuccessBanner(`Verified Google Drive folders inside "${folders.rootFolderName}".`);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Failed to create or verify Google Drive folders.'
+      );
+    } finally {
+      setIsSettingUpFolders(false);
+    }
+  };
+
+  const handleUploadFiles = async (files: FileList, bucket: 'cv' | 'writing') => {
+    setErrorBanner(null);
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    if (bucket === 'cv') setIsUploadingCv(true);
+    else setIsUploadingWriting(true);
+
+    try {
+      if (isSandbox) {
+        const added: DriveFile[] = [];
+        for (const f of list) {
+          const text = f.name.toLowerCase().endsWith('.pdf')
+            ? `Uploaded PDF file: ${f.name}`
+            : await f.text().catch(() => `Uploaded document: ${f.name}`);
+          added.push({
+            id: `sandbox-upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: f.name,
+            mimeType: f.type || 'application/octet-stream',
+            size: String(f.size),
+            modifiedTime: new Date().toISOString(),
+            localContent: text,
+          });
+        }
+        if (bucket === 'cv') {
+          setCvFiles((prev) => [...added, ...prev]);
+          setSettings((prev) => ({
+            ...prev,
+            activeCvFileIds: [...prev.activeCvFileIds, ...added.map((a) => a.id)],
+          }));
+        } else {
+          setWritingFiles((prev) => [...added, ...prev]);
+          setSettings((prev) => ({
+            ...prev,
+            activeWritingFileIds: [...prev.activeWritingFileIds, ...added.map((a) => a.id)],
+          }));
+        }
+        setSuccessBanner(`Added ${added.length} file(s) to ${bucket === 'cv' ? 'Current CV' : 'Writing Examples'}.`);
+        return;
+      }
+
+      if (!accessToken || !settings.folders) {
+        throw new Error('Google Drive workspace folders are not linked.');
+      }
+
+      const targetFolderId =
+        bucket === 'cv' ? settings.folders.cvFolderId : settings.folders.writingFolderId;
+
+      const uploaded: DriveFile[] = [];
+      for (const file of list) {
+        const res = await uploadFileToFolder(accessToken, targetFolderId, file);
+        uploaded.push(res);
+      }
+
+      if (bucket === 'cv') {
+        setCvFiles((prev) => [...uploaded, ...prev]);
+        setSettings((prev) => {
+          const next = Array.from(new Set([...prev.activeCvFileIds, ...uploaded.map((u) => u.id)]));
+          saveActiveCvFileIds(next);
+          return { ...prev, activeCvFileIds: next };
+        });
+      } else {
+        setWritingFiles((prev) => [...uploaded, ...prev]);
+        setSettings((prev) => {
+          const next = Array.from(
+            new Set([...prev.activeWritingFileIds, ...uploaded.map((u) => u.id)])
+          );
+          saveActiveWritingFileIds(next);
+          return { ...prev, activeWritingFileIds: next };
+        });
+      }
+      setSuccessBanner(
+        `Uploaded ${uploaded.length} file(s) to Google Drive (${
+          bucket === 'cv' ? 'Current CV' : 'Writing Examples'
+        }).`
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'File upload failed.');
+    } finally {
+      if (bucket === 'cv') setIsUploadingCv(false);
+      else setIsUploadingWriting(false);
+    }
+  };
+
+  const handleToggleFile = (fileId: string, bucket: 'cv' | 'writing') => {
+    setSettings((prev) => {
+      if (bucket === 'cv') {
+        const next = prev.activeCvFileIds.includes(fileId)
+          ? prev.activeCvFileIds.filter((id) => id !== fileId)
+          : [...prev.activeCvFileIds, fileId];
+        saveActiveCvFileIds(next);
+        return { ...prev, activeCvFileIds: next };
+      }
+      const next = prev.activeWritingFileIds.includes(fileId)
+        ? prev.activeWritingFileIds.filter((id) => id !== fileId)
+        : [...prev.activeWritingFileIds, fileId];
+      saveActiveWritingFileIds(next);
+      return { ...prev, activeWritingFileIds: next };
+    });
+  };
+
+  // Explicit user confirmation before removing a file from Google Drive
+  const handleRequestDeleteFile = (file: DriveFile, bucket: 'cv' | 'writing') => {
+    setPendingConfirm({
+      title: `Remove "${file.name}" from Google Drive?`,
+      description: isSandbox
+        ? 'This removes the sample file from your local preview folder.'
+        : 'This moves the file to your Google Drive Trash and removes it from active generation.',
+      items: [file.name],
+      confirmLabel: 'Move to Trash',
+      destructive: true,
+      action: async () => {
+        if (!isSandbox && accessToken) {
+          await deleteDriveFile(accessToken, file.id);
+        }
+        if (bucket === 'cv') {
+          setCvFiles((prev) => prev.filter((f) => f.id !== file.id));
+          setSettings((prev) => {
+            const next = prev.activeCvFileIds.filter((id) => id !== file.id);
+            saveActiveCvFileIds(next);
+            return { ...prev, activeCvFileIds: next };
+          });
+        } else {
+          setWritingFiles((prev) => prev.filter((f) => f.id !== file.id));
+          setSettings((prev) => {
+            const next = prev.activeWritingFileIds.filter((id) => id !== file.id);
+            saveActiveWritingFileIds(next);
+            return { ...prev, activeWritingFileIds: next };
+          });
+        }
+        setSuccessBanner(`Removed "${file.name}".`);
+      },
+    });
+  };
+
+  // Explicit user confirmation before overwriting Verified Career Notes manually
+  const handleRequestSaveCareerNotes = (nextNotes: string) => {
+    setPendingConfirm({
+      title: 'Update Verified Career Notes in Google Drive?',
+      description:
+        'Your edits will replace the current contents of the "Verified Career Notes" Google Doc inside your Career Notes folder.',
+      confirmLabel: 'Save Changes',
+      destructive: false,
+      action: async () => {
+        setIsSavingNotes(true);
+        try {
+          if (!isSandbox && accessToken && settings.folders) {
+            await updateCareerNotesDoc(accessToken, settings.folders.careerNotesDocId, nextNotes);
+          }
+          setCareerNotesContent(nextNotes);
+          setSuccessBanner('Saved edits to Verified Career Notes.');
+        } finally {
+          setIsSavingNotes(false);
+        }
+      },
+    });
+  };
+
+  const handleConfirmExecute = async () => {
+    if (!pendingConfirm) return;
+    setIsConfirmBusy(true);
+    setErrorBanner(null);
+    try {
+      await pendingConfirm.action();
+      setPendingConfirm(null);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Action failed.');
+      setPendingConfirm(null);
+    } finally {
+      setIsConfirmBusy(false);
+    }
+  };
+
+  // Step A -> Step B: Run Pre-Generation Fact & Gap Audit
+  const handleRunAudit = async () => {
+    const validationErrors = validateJobInput(jobInput);
+    setJobErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) {
+      return;
+    }
+
+    const activeCvs = cvFiles.filter((f) => settings.activeCvFileIds.includes(f.id));
+    if (activeCvs.length === 0) {
+      setErrorBanner('Select or upload at least one active master CV file before auditing.');
+      return;
+    }
+
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setIsAuditing(true);
+
+    try {
+      let result: AuditResult;
+      if (isSandbox) {
+        await new Promise((r) => setTimeout(r, 350));
+        result = runSandboxAudit(jobInput, careerNotesContent);
+      } else {
+        if (!accessToken || !settings.geminiApiKey || !settings.folders) {
+          throw new Error('Google Drive or Gemini API connection is missing.');
+        }
+        const [parsedCvs, freshNotes] = await Promise.all([
+          Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
+          readCareerNotesDoc(accessToken, settings.folders.careerNotesDocId).catch(
+            () => careerNotesContent
+          ),
+        ]);
+        setCareerNotesContent(freshNotes);
+
+        result = await runFactAndGapAudit(settings.geminiApiKey, {
+          cvDocs: parsedCvs,
+          careerNotesText: freshNotes,
+          jobInput,
+          spellingLocale: settings.spellingLocale,
+        });
+      }
+
+      setAuditResult(result);
+      const initialResponses: Record<string, QuestionResponse> = {};
+      for (const q of result.questions) {
+        initialResponses[q.id] = { questionId: q.id, answer: '', skipped: false };
+      }
+      setQuestionResponses(initialResponses);
+      setTailoredOutput(null);
+      setExportedDocs(null);
+      setWorkflowStep('audit_gate');
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Fact & Gap Audit failed. Please check your connection and retry.'
+      );
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
+  // Step B -> Step C: Persist Confirmed Clarifications to Verified Career Notes, Generate Tailored Output, Export Google Docs
+  const handleGenerateAndExport = async () => {
+    if (!auditResult || !settings.folders) return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setIsGenerating(true);
+
+    const folderName = buildApplicationFolderName(
+      jobInput.jobTitle,
+      jobInput.date,
+      jobInput.jobSource
+    );
+    const todayStamp = new Date().toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    const confirmedAnswers: CareerNoteEntry[] = [];
+    const skippedQuestions: Array<{ title: string; question: string }> = [];
+
+    for (const q of auditResult.questions) {
+      const resp = questionResponses[q.id];
+      if (resp && !resp.skipped && resp.answer.trim().length > 0) {
+        confirmedAnswers.push({
+          questionTitle: q.title,
+          question: q.question,
+          answer: resp.answer.trim(),
+          category: q.category,
+          recordedAt: todayStamp,
+          jobContext: folderName,
+        });
+      } else {
+        skippedQuestions.push({ title: q.title, question: q.question });
+      }
+    }
+
+    try {
+      // 1. Append confirmed clarifications into Verified Career Notes
+      let updatedNotes = careerNotesContent;
+      if (confirmedAnswers.length > 0) {
+        updatedNotes = formatCareerNotesAppend(confirmedAnswers, careerNotesContent, folderName);
+        if (!isSandbox && accessToken) {
+          await updateCareerNotesDoc(
+            accessToken,
+            settings.folders.careerNotesDocId,
+            updatedNotes
+          );
+        }
+        setCareerNotesContent(updatedNotes);
+      }
+
+      // 2. Generate Tailored CV, Cover Letter, and Honesty Report
+      let output: TailoredOutput;
+      let exportRes: ExportedDocsResult;
+
+      if (isSandbox) {
+        await new Promise((r) => setTimeout(r, 450));
+        output = generateSandboxTailoredOutput({
+          jobInput,
+          confirmedAnswers,
+          skippedQuestions,
+          spellingLocale: settings.spellingLocale,
+        });
+        exportRes = createSandboxExportResult(folderName, jobInput.jobTitle);
+      } else {
+        if (!accessToken || !settings.geminiApiKey) {
+          throw new Error('Google Drive or Gemini API connection is missing.');
+        }
+
+        const activeCvs = cvFiles.filter((f) => settings.activeCvFileIds.includes(f.id));
+        const activeWriting = writingFiles.filter((f) =>
+          settings.activeWritingFileIds.includes(f.id)
+        );
+
+        const [parsedCvs, parsedWriting]: [ParsedSourceDocument[], ParsedSourceDocument[]] =
+          await Promise.all([
+            Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
+            Promise.all(activeWriting.map((f) => readDriveSourceDocument(accessToken, f))),
+          ]);
+
+        output = await generateTailoredApplication(settings.geminiApiKey, {
+          cvDocs: parsedCvs,
+          writingExampleDocs: parsedWriting,
+          careerNotesText: updatedNotes,
+          confirmedAnswers,
+          skippedQuestions,
+          jobInput,
+          spellingLocale: settings.spellingLocale,
+        });
+
+        // 3. Create `{job_title}-{date}-{job_source}` folder & upload editable Google Docs
+        exportRes = await exportTailoredDocsToDrive(
+          accessToken,
+          settings.folders.rootFolderId,
+          folderName,
+          jobInput.jobTitle,
+          output.cv,
+          output.coverLetter
+        );
+      }
+
+      setTailoredOutput(output);
+      setExportedDocs(exportRes);
+
+      const nextHistory = saveApplicationRecord({
+        id: exportRes.folderId,
+        folderName: exportRes.folderName,
+        jobTitle: jobInput.jobTitle.trim(),
+        date: jobInput.date.trim(),
+        jobSource: jobInput.jobSource.trim(),
+        createdAt: new Date().toISOString(),
+        cvDocLink: exportRes.cvDocLink,
+        coverLetterDocLink: exportRes.coverLetterDocLink,
+        folderLink: exportRes.folderLink,
+      });
+      setApplicationHistory(nextHistory);
+      setWorkflowStep('generated_output');
+
+      if (confirmedAnswers.length > 0) {
+        setSuccessBanner(
+          `Appended ${confirmedAnswers.length} verified clarification(s) to Verified Career Notes and exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}".`
+        );
+      } else {
+        setSuccessBanner(
+          `Exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}" inside "${exportRes.folderName}".`
+        );
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : 'Generation or Google Docs export failed. Please retry.'
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleSaveCredentialsAndLocale = async (payload: {
+    googleClientId: string;
+    geminiApiKey: string;
+    spellingLocale: SpellingLocale;
+  }) => {
+    saveGoogleClientId(payload.googleClientId);
+    saveGeminiApiKey(payload.geminiApiKey);
+    saveSpellingLocale(payload.spellingLocale);
+
+    setSettings((prev) => ({
+      ...prev,
+      googleClientId: payload.googleClientId,
+      geminiApiKey: payload.geminiApiKey,
+      spellingLocale: payload.spellingLocale,
+    }));
+
+    if (!isSandbox) {
+      await runStartupAccessCheck(
+        {
+          googleClientId: payload.googleClientId,
+          geminiApiKey: payload.geminiApiKey,
+          spellingLocale: payload.spellingLocale,
+        },
+        accessToken
+      );
+    }
+  };
+
+  const handleSignOut = () => {
+    signOutGoogle(accessToken);
+    setAccessToken(null);
+    setIsSandbox(false);
+    setStage('wizard');
+    setSettingsOpen(false);
+    void runStartupAccessCheck(undefined, null);
+  };
+
+  const handleStartNewApplication = () => {
+    setJobInput({
+      jobTitle: '',
+      date: formatDefaultDate(),
+      jobSource: '',
+      jobDescription: '',
+    });
+    setJobErrors({});
+    setAuditResult(null);
+    setQuestionResponses({});
+    setTailoredOutput(null);
+    setExportedDocs(null);
+    setWorkflowStep('job_details');
+    setActiveView('studio');
+    setSuccessBanner(null);
+    setErrorBanner(null);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <TopBar
+        activeView={activeView}
+        onSelectView={(view) => {
+          setActiveView(view);
+          setErrorBanner(null);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        showWorkspaceNav={stage === 'workspace'}
+        connectionStatus={connectionStatus}
+        isSandbox={isSandbox}
+        onExitSandbox={() => {
+          setIsSandbox(false);
+          setStage('wizard');
+          void runStartupAccessCheck();
+        }}
+      />
+
+      {/* Global Feedback Banners (Workspace stage) */}
+      {stage === 'workspace' && (errorBanner || successBanner) && (
+        <div className="mx-auto w-full max-w-[1440px] px-4 pt-5 sm:px-6 lg:px-8">
+          {errorBanner && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
+                <p>{errorBanner}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                aria-label="Dismiss error message"
+                className="rounded p-1 text-red-700 hover:bg-red-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {successBanner && (
+            <div
+              role="status"
+              className="flex items-start justify-between gap-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950"
+            >
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2
+                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                  aria-hidden="true"
+                />
+                <p>{successBanner}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuccessBanner(null)}
+                aria-label="Dismiss notification"
+                className="rounded p-1 text-emerald-800 hover:bg-emerald-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Stage 1: Startup Check & Connection Wizard */}
+      {stage === 'wizard' && (
+        <ConnectionWizard
+          connectionStatus={connectionStatus}
+          initialClientId={settings.googleClientId}
+          initialGeminiKey={settings.geminiApiKey}
+          isCheckingStartup={isCheckingStartup}
+          isSigningInGoogle={isSigningInGoogle}
+          isTestingGemini={isTestingGemini}
+          errorBanner={errorBanner}
+          onSaveClientId={handleSaveClientId}
+          onSignInGoogle={handleSignInGoogle}
+          onSaveAndVerifyGemini={handleSaveAndVerifyGemini}
+          onRecheckAll={() => runStartupAccessCheck(undefined, accessToken)}
+          onContinueToFolders={() =>
+            setStage(settings.folders ? 'workspace' : 'folder_onboarding')
+          }
+          onStartSandboxPreview={enterSandboxPreview}
+        />
+      )}
+
+      {/* Stage 2: Drive Folder Onboarding */}
+      {stage === 'folder_onboarding' && (
+        <FolderOnboarding
+          rootFolderName={settings.rootFolderName}
+          folders={settings.folders}
+          cvFiles={cvFiles}
+          writingFiles={writingFiles}
+          activeCvIds={settings.activeCvFileIds}
+          activeWritingIds={settings.activeWritingFileIds}
+          isSettingUpFolders={isSettingUpFolders}
+          isUploadingCv={isUploadingCv}
+          isUploadingWriting={isUploadingWriting}
+          errorBanner={errorBanner}
+          onCreateOrVerifyFolders={(name) => handleCreateOrVerifyFolders(name)}
+          onUploadCvFiles={(files) => handleUploadFiles(files, 'cv')}
+          onUploadWritingFiles={(files) => handleUploadFiles(files, 'writing')}
+          onToggleCvFile={(id) => handleToggleFile(id, 'cv')}
+          onToggleWritingFile={(id) => handleToggleFile(id, 'writing')}
+          onFinishOnboarding={() => {
+            setStage('workspace');
+            setActiveView('studio');
+          }}
+        />
+      )}
+
+      {/* Stage 3: Full Workspace */}
+      {stage === 'workspace' && settings.folders && (
+        <div className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-8 px-4 py-8 sm:px-6 lg:flex-row lg:px-8">
+          <WorkspaceSidebar
+            activeView={activeView}
+            workflowStep={workflowStep}
+            hasAuditResult={Boolean(auditResult)}
+            hasGeneratedOutput={Boolean(tailoredOutput)}
+            folders={settings.folders}
+            activeCvCount={settings.activeCvFileIds.length}
+            totalCvCount={cvFiles.length}
+            activeWritingCount={settings.activeWritingFileIds.length}
+            totalWritingCount={writingFiles.length}
+            spellingLocale={settings.spellingLocale}
+            onSelectStep={(step) => setWorkflowStep(step)}
+            onSelectView={(view) => setActiveView(view)}
+          />
+
+          <main className="min-w-0 flex-1 max-w-5xl">
+            {activeView === 'studio' && workflowStep === 'job_details' && (
+              <JobDetailsStep
+                jobInput={jobInput}
+                errors={jobErrors}
+                folders={settings.folders}
+                activeCvCount={settings.activeCvFileIds.length}
+                activeWritingCount={settings.activeWritingFileIds.length}
+                isAuditing={isAuditing}
+                isSandbox={isSandbox}
+                onChangeJobInput={(next) => {
+                  setJobInput(next);
+                  setJobErrors({});
+                }}
+                onSubmitAudit={() => void handleRunAudit()}
+                onLoadSampleJob={
+                  isSandbox
+                    ? () => {
+                        setJobInput(SANDBOX_SAMPLE_JOB);
+                        setJobErrors({});
+                      }
+                    : undefined
+                }
+                onOpenVault={() => setActiveView('vault')}
+              />
+            )}
+
+            {activeView === 'studio' && workflowStep === 'audit_gate' && auditResult && (
+              <AuditGateStep
+                auditResult={auditResult}
+                responses={questionResponses}
+                isGenerating={isGenerating}
+                onUpdateResponse={(qId, patch) => {
+                  setQuestionResponses((prev) => ({
+                    ...prev,
+                    [qId]: {
+                      ...(prev[qId] ?? { questionId: qId, answer: '', skipped: false }),
+                      ...patch,
+                    },
+                  }));
+                }}
+                onBackToJobDetails={() => setWorkflowStep('job_details')}
+                onProceedToGenerate={() => void handleGenerateAndExport()}
+              />
+            )}
+
+            {activeView === 'studio' &&
+              workflowStep === 'generated_output' &&
+              tailoredOutput && (
+                <GeneratedOutputStep
+                  output={tailoredOutput}
+                  exportedDocs={exportedDocs}
+                  onStartNewApplication={handleStartNewApplication}
+                  onBackToAudit={() => setWorkflowStep('audit_gate')}
+                />
+              )}
+
+            {activeView === 'vault' && (
+              <DriveVaultView
+                folders={settings.folders}
+                cvFiles={cvFiles}
+                writingFiles={writingFiles}
+                activeCvIds={settings.activeCvFileIds}
+                activeWritingIds={settings.activeWritingFileIds}
+                applicationHistory={applicationHistory}
+                isRefreshing={isRefreshingDrive}
+                isUploadingCv={isUploadingCv}
+                isUploadingWriting={isUploadingWriting}
+                onRefresh={async () => {
+                  if (!isSandbox && accessToken && settings.folders) {
+                    await hydrateDriveFolderData(accessToken, settings.folders);
+                  }
+                }}
+                onUploadCv={(files) => handleUploadFiles(files, 'cv')}
+                onUploadWriting={(files) => handleUploadFiles(files, 'writing')}
+                onToggleCv={(id) => handleToggleFile(id, 'cv')}
+                onToggleWriting={(id) => handleToggleFile(id, 'writing')}
+                onRequestDeleteFile={handleRequestDeleteFile}
+              />
+            )}
+
+            {activeView === 'notes' && (
+              <CareerNotesView
+                folders={settings.folders}
+                notesContent={careerNotesContent}
+                isLoading={isLoadingNotes}
+                isSaving={isSavingNotes}
+                onRefreshNotes={async () => {
+                  if (!isSandbox && accessToken && settings.folders) {
+                    setIsLoadingNotes(true);
+                    try {
+                      const text = await readCareerNotesDoc(
+                        accessToken,
+                        settings.folders.careerNotesDocId
+                      );
+                      setCareerNotesContent(text);
+                    } finally {
+                      setIsLoadingNotes(false);
+                    }
+                  }
+                }}
+                onRequestSaveNotes={handleRequestSaveCareerNotes}
+              />
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        connectionStatus={connectionStatus}
+        cvFiles={cvFiles}
+        writingFiles={writingFiles}
+        availableFolders={availableFolders}
+        careerNotesContent={careerNotesContent}
+        isSandbox={isSandbox}
+        isBusy={
+          isCheckingStartup ||
+          isSettingUpFolders ||
+          isUploadingCv ||
+          isUploadingWriting ||
+          isSavingNotes
+        }
+        onClose={() => setSettingsOpen(false)}
+        onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
+        onRelinkRootFolder={(name, id) => handleCreateOrVerifyFolders(name, id)}
+        onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}
+        onToggleFile={(id, bucket) => handleToggleFile(id, bucket)}
+        onRequestDeleteFile={handleRequestDeleteFile}
+        onRequestSaveNotes={handleRequestSaveCareerNotes}
+        onRecheckPermissions={() => runStartupAccessCheck(undefined, accessToken)}
+        onSignOut={handleSignOut}
+      />
+
+      {/* Explicit Confirmation Dialog for Mutating Drive Operations */}
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        description={pendingConfirm?.description ?? ''}
+        items={pendingConfirm?.items}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        destructive={pendingConfirm?.destructive}
+        busy={isConfirmBusy}
+        onConfirm={() => void handleConfirmExecute()}
+        onCancel={() => setPendingConfirm(null)}
+      />
+    </div>
+  );
+}
