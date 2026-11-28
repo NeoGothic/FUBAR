@@ -11,12 +11,18 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { CheckState, ConnectionStatus } from '../types';
+import {
+  buildModelDropdownOptions,
+  DEFAULT_GEMINI_MODEL,
+  normalizeModelId,
+} from '../utils/geminiModels';
 import { BrandLogo } from './BrandLogo';
 
 interface ConnectionWizardProps {
   connectionStatus: ConnectionStatus;
   initialClientId: string;
   initialGeminiKey: string;
+  selectedGeminiModel: string;
   isCheckingStartup: boolean;
   isSigningInGoogle: boolean;
   isTestingGemini: boolean;
@@ -24,6 +30,7 @@ interface ConnectionWizardProps {
   onSaveClientId: (clientId: string) => void;
   onSignInGoogle: (clientId: string) => Promise<void>;
   onSaveAndVerifyGemini: (apiKey: string) => Promise<void>;
+  onSelectGeminiModel: (modelId: string) => void;
   onRecheckAll: () => Promise<void>;
   onContinueToFolders: () => void;
   onStartSandboxPreview: () => void;
@@ -93,6 +100,7 @@ export function ConnectionWizard({
   connectionStatus,
   initialClientId,
   initialGeminiKey,
+  selectedGeminiModel,
   isCheckingStartup,
   isSigningInGoogle,
   isTestingGemini,
@@ -100,6 +108,7 @@ export function ConnectionWizard({
   onSaveClientId,
   onSignInGoogle,
   onSaveAndVerifyGemini,
+  onSelectGeminiModel,
   onRecheckAll,
   onContinueToFolders,
   onStartSandboxPreview,
@@ -110,6 +119,14 @@ export function ConnectionWizard({
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [clientIdError, setClientIdError] = useState<string | null>(null);
   const [geminiInputError, setGeminiInputError] = useState<string | null>(null);
+  const [isCustomModelMode, setIsCustomModelMode] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState('');
+
+  const activeModel = normalizeModelId(selectedGeminiModel) || DEFAULT_GEMINI_MODEL;
+  const modelOptions = buildModelDropdownOptions(
+    connectionStatus.availableGeminiModels,
+    activeModel
+  );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-site.github.io';
 
@@ -178,7 +195,8 @@ export function ConnectionWizard({
               Automatic Access Check
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Verified automatically on startup against Google Drive and Gemini ({connectionStatus.activeGeminiModel || 'gemini-3.8-flash'} with dynamic discovery).
+              Verified automatically on startup via Google Drive and Gemini{' '}
+              <span className="font-mono">/v1beta/models</span> (no live inference call required).
             </p>
           </div>
           <button
@@ -206,11 +224,100 @@ export function ConnectionWizard({
             state={connectionStatus.driveAuthState}
             detail={connectionStatus.driveAuthDetail}
           />
-          <StatusRow
-            label={`3. Google Gemini API Key (${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'})`}
-            state={connectionStatus.geminiState}
-            detail={connectionStatus.geminiDetail}
-          />
+          <div>
+            <StatusRow
+              label={`3. Google Gemini API Key (${activeModel})`}
+              state={connectionStatus.geminiState}
+              detail={connectionStatus.geminiDetail}
+            />
+            <div className="mb-3 ml-7 rounded-md border border-slate-200 bg-slate-50/80 p-3.5">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <label
+                  htmlFor="setup-gemini-model-select"
+                  className="text-xs font-semibold text-slate-800 whitespace-nowrap"
+                >
+                  Selected Gemini Model
+                </label>
+                <div className="flex flex-wrap items-center gap-2 sm:max-w-md sm:flex-1 sm:justify-end">
+                  <select
+                    id="setup-gemini-model-select"
+                    value={isCustomModelMode ? '__custom__' : activeModel}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setIsCustomModelMode(true);
+                        setCustomModelDraft(activeModel);
+                        return;
+                      }
+                      setIsCustomModelMode(false);
+                      onSelectGeminiModel(e.target.value);
+                    }}
+                    className="w-full sm:w-auto sm:min-w-[260px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
+                  >
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id === m.displayName ? m.id : `${m.id} — ${m.displayName}`}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                </div>
+              </div>
+
+              {isCustomModelMode && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <input
+                    id="setup-custom-gemini-model"
+                    type="text"
+                    value={customModelDraft}
+                    onChange={(e) => setCustomModelDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const cleaned = normalizeModelId(customModelDraft);
+                        if (cleaned) {
+                          onSelectGeminiModel(cleaned);
+                          setIsCustomModelMode(false);
+                        }
+                      }
+                    }}
+                    placeholder="e.g. gemini-3.5-flash-lite or gemini-4-hydrogen"
+                    aria-label="Custom Gemini model ID"
+                    className="min-w-[200px] flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleaned = normalizeModelId(customModelDraft);
+                      if (cleaned) {
+                        onSelectGeminiModel(cleaned);
+                        setIsCustomModelMode(false);
+                      }
+                    }}
+                    className="rounded-md bg-accent-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-800 whitespace-nowrap"
+                  >
+                    Use Model
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomModelMode(false)}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+
+              <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                Free-tier API keys should use{' '}
+                <code className="font-mono text-slate-800">gemini-3.5-flash-lite</code> or{' '}
+                <code className="font-mono text-slate-800">gemini-3.1-flash-lite</code>. Paid /
+                billing-enabled API keys can select{' '}
+                <code className="font-mono text-slate-800">gemini-3.8-flash</code>,{' '}
+                <code className="font-mono text-slate-800">gemini-4-hydrogen</code>, or{' '}
+                <code className="font-mono text-slate-800">Pro</code> models.
+              </p>
+            </div>
+          </div>
           <StatusRow
             label="4. Google Drive Workspace Folders"
             state={connectionStatus.foldersState}
@@ -416,10 +523,10 @@ export function ConnectionWizard({
             </div>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
               Defaults to{' '}
-              <span className="font-mono text-xs text-slate-800">gemini-3.8-flash</span> via the
-              official <span className="font-mono text-xs text-slate-800">@google/genai</span> SDK
-              with automatic model discovery and fallback. No paid Gemini or Google Workspace plan
-              is required.
+              <span className="font-mono text-xs text-slate-800">gemini-3.5-flash-lite</span> via
+              the official <span className="font-mono text-xs text-slate-800">@google/genai</span>{' '}
+              SDK with automatic retry and fallback. Works on both free-tier and paid Google AI
+              Studio keys.
             </p>
 
             <form onSubmit={handleGeminiVerify} className="mt-5">

@@ -11,9 +11,13 @@ import type {
 } from '../types';
 
 export const SANDBOX_GEMINI_MODELS: GeminiModelOption[] = [
-  { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash (Default)' },
-  { id: 'gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash Lite' },
+  { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite (Free Tier Default)' },
+  { id: 'gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash Lite (Free Tier)' },
+  { id: 'gemini-3.6-flash', displayName: 'Gemini 3.6 Flash' },
+  { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
   { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+  { id: 'gemini-3.1-pro-preview', displayName: 'Gemini 3.1 Pro Preview' },
 ];
 
 export const SANDBOX_USER = {
@@ -121,7 +125,8 @@ Desirable Requirements:
 
 export function runSandboxAudit(
   jobInput: JobInput,
-  careerNotesText: string
+  careerNotesText: string,
+  modelUsed = 'gemini-3.5-flash-lite'
 ): AuditResult {
   const notesLower = careerNotesText.toLowerCase();
   const questions: AuditResult['questions'] = [];
@@ -183,6 +188,7 @@ export function runSandboxAudit(
     ambiguousItemsCount: questions.filter((q) => q.category === 'ambiguous_scope').length,
     questions,
     readyWithoutQuestions: questions.length === 0,
+    completedByModel: modelUsed,
   };
 }
 
@@ -191,6 +197,7 @@ export function generateSandboxTailoredOutput(params: {
   confirmedAnswers: CareerNoteEntry[];
   skippedQuestions: Array<{ title: string; question: string }>;
   spellingLocale: SpellingLocale;
+  modelUsed?: string;
 }): TailoredOutput {
   const isUS = params.spellingLocale === 'en-US';
   const orgWord = isUS ? 'organizations' : 'organisations';
@@ -336,6 +343,7 @@ export function generateSandboxTailoredOutput(params: {
       honestyStatement:
         'Every role, date, metric, certification, and technical skill in this CV is strictly traceable to Alex_Mercer_Master_CV_2026.pdf and Verified Career Notes. Unverified desirable items were honestly omitted.',
     },
+    completedByModel: params.modelUsed || 'gemini-3.5-flash-lite',
   };
 }
 

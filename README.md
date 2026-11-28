@@ -1,13 +1,13 @@
 # F.U.B.A.R. — Formatted Uniquely to Beat Automated Recruiters
 
-**F.U.B.A.R.** (*Formatted Uniquely to Beat Automated Recruiters*) is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web application integrated directly with **Google Drive** and **Google Gemini (`gemini-3.8-flash`)**. It requires **no backend server** and can be pushed directly to GitHub and deployed to **GitHub Pages**, **Cloudflare Pages**, or **Vercel**.
+**F.U.B.A.R.** (*Formatted Uniquely to Beat Automated Recruiters*) is a **100% client-side** React + TypeScript + Vite + Tailwind CSS web application integrated directly with **Google Drive** and **Google Gemini (`gemini-3.5-flash-lite`)**. It requires **no backend server** and can be pushed directly to GitHub and deployed to **GitHub Pages**, **Cloudflare Pages**, or **Vercel**.
 
 ---
 
 ## Key Capabilities
 
-- **Automatic Startup Access Check & Dynamic Model Discovery:** Verifies your Google OAuth Client ID, attempts silent Google Identity Services sign-in (`prompt: ''`), checks your OAuth token against `drive/v3/about?fields=user` and confirms `drive.file` + `drive.readonly` scopes, validates your free-tier Gemini API key via `GET /v1beta/models` (defaulting to `gemini-3.8-flash` with automatic fallback to the newest available Flash model on `404`), and automatically reconnects to your existing Google Drive folders without creating duplicates.
-- **Configurable Gemini Model Selector:** Switch between any available model discovered from `/v1beta/models` or enter a custom model ID directly in **F.U.B.A.R. Settings** without editing code.
+- **Automatic Startup Access Check & Dynamic Model Discovery:** Verifies your Google OAuth Client ID, attempts silent Google Identity Services sign-in (`prompt: ''`), checks your OAuth token against `drive/v3/about?fields=user` and confirms `drive.file` + `drive.readonly` scopes, validates your Gemini API key via `GET /v1beta/models` (without running a live inference call, so temporary `503` demand spikes never block startup), and automatically reconnects to your existing Google Drive folders without creating duplicates.
+- **Live Gemini Model Selector (Free & Paid Tiers):** Switch between any text-capable `generateContent` model enabled on your key (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-3.1-pro-preview`, or a custom model ID) right from the Setup screen, main workspace header, or **F.U.B.A.R. Settings**. During CV and cover letter generation, `503`/`429`/`404` responses automatically retry once after 1.5s and fall back across available account models.
 - **Structured Google Drive Vault:** Organises everything cleanly inside a customisable Root Folder (default `Job Applications`):
   - `Current CV` — Master CVs (`.pdf` sent natively to Gemini as `inlineData`, `.docx` extracted via `mammoth`, `.txt`, `.md`, Google Docs).
   - `Writing Examples` — Your past cover letters, emails, or articles so cover letters reflect your genuine human tone, cadence, and spelling locale (default UK English).
@@ -21,7 +21,7 @@
 
 - **Zero hardcoded keys:** No API keys or OAuth client IDs are committed to the repository.
 - **Browser-local storage:** Users can paste their own Google OAuth 2.0 Web Client ID and free Gemini API key directly in the Setup Wizard (stored in browser `localStorage`).
-- **Free Google accounts supported:** Works with personal Gmail accounts and the free tier of Google Gemini (`gemini-3.8-flash` with automatic Flash discovery).
+- **Free & paid Google accounts supported:** Works with personal Gmail accounts and defaults to free-tier-friendly `gemini-3.5-flash-lite`, while paid/billing-enabled API keys can select `gemini-3.8-flash`, `gemini-4-hydrogen`, or `Pro` models directly in the UI.
 
 > **Note on Client-Side Keys:** Because this application is designed as a static site with no backend server, each user enters their own Gemini API key in their browser (`localStorage`). Never commit your personal `.env` file or hardcode a shared `VITE_GEMINI_API_KEY` into a public repository build.
 

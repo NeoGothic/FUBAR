@@ -102,6 +102,8 @@ export interface AuditResult {
   ambiguousItemsCount: number;
   questions: AuditQuestion[];
   readyWithoutQuestions: boolean;
+  completedByModel?: string;
+  fallbackFromModel?: string;
 }
 
 export interface QuestionResponse {
@@ -180,6 +182,8 @@ export interface TailoredOutput {
   cv: TailoredCV;
   coverLetter: TailoredCoverLetter;
   report: HonestyReport;
+  completedByModel?: string;
+  fallbackFromModel?: string;
 }
 
 export interface ExportedDocsResult {

@@ -78,6 +78,21 @@ export function AuditGateStep({
             <span className="font-semibold text-slate-800">Verified Career Notes</span> Google Doc
             automatically. Skipped items are honestly left off your CV.
           </p>
+          {auditResult.completedByModel && (
+            <p className="mt-2 text-xs text-slate-500">
+              Audit completed by{' '}
+              <span className="font-mono font-semibold text-slate-700">
+                {auditResult.completedByModel}
+              </span>
+              {auditResult.fallbackFromModel && (
+                <span>
+                  {' '}
+                  (automatic fallback from{' '}
+                  <span className="font-mono text-slate-600">{auditResult.fallbackFromModel}</span>)
+                </span>
+              )}
+            </p>
+          )}
         </div>
 
         <button

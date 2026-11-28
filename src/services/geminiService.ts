@@ -11,14 +11,21 @@ import type {
 import { BANNED_AI_CLICHES, getLocaleLabel } from '../utils/docFormatter';
 import {
   DEFAULT_GEMINI_MODEL,
+  executeWithRetryAndFallback,
   filterGenerateContentModels,
-  isModelNotFoundError,
   normalizeModelId,
   pickBestFlashModel,
   type RawGoogleModelEntry,
 } from '../utils/geminiModels';
 
 export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
+
+export interface ModelCompletionInfo {
+  modelUsed: string;
+  requestedModel: string;
+  usedFallback: boolean;
+  discoveredModels?: GeminiModelOption[];
+}
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey: apiKey.trim() });
@@ -100,9 +107,12 @@ export async function fetchAvailableGeminiModels(
 }
 
 /**
- * Runs `ai.models.generateContent` against the requested model.
- * If a 404 / NOT_FOUND error occurs, dynamically discovers available models from
- * `/v1beta/models`, picks the newest available `flash` model, and retries once.
+ * Wraps `ai.models.generateContent` in a retry-and-fallback helper:
+ * - Tries the user's selected model first.
+ * - On 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED, or 404 NOT_FOUND, retries once after 1.5s.
+ * - If still failing, automatically falls back through the user's available `generateContent`
+ *   models (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemini-3.6-flash` -> `gemini-3.8-flash`
+ *   and any remaining text models on their key).
  */
 async function generateContentWithFallback(
   apiKey: string,
@@ -111,41 +121,49 @@ async function generateContentWithFallback(
     contents: string | { parts: ContentPart[] };
     config?: Record<string, unknown>;
   },
-  onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void
-): Promise<{ response: GenerateContentResponse; resolvedModel: string }> {
+  options?: {
+    availableModels?: GeminiModelOption[];
+    onModelResolved?: (info: ModelCompletionInfo) => void;
+  }
+): Promise<{
+  response: GenerateContentResponse;
+  resolvedModel: string;
+  requestedModel: string;
+  usedFallback: boolean;
+}> {
   const ai = createGeminiClient(apiKey);
   const targetModel = normalizeModelId(requestedModel) || DEFAULT_GEMINI_MODEL;
+  let discoveredModels: GeminiModelOption[] | undefined;
 
-  try {
-    const response = await ai.models.generateContent({
-      model: targetModel,
-      contents: request.contents,
-      config: request.config,
-    });
-    return { response, resolvedModel: targetModel };
-  } catch (err) {
-    if (!isModelNotFoundError(err)) {
-      throw err;
-    }
+  const outcome = await executeWithRetryAndFallback<GenerateContentResponse>({
+    primaryModel: targetModel,
+    availableModels: options?.availableModels ?? [],
+    retryDelayMs: 1500,
+    loadFallbackModels: async () => {
+      discoveredModels = await fetchAvailableGeminiModels(apiKey);
+      return discoveredModels;
+    },
+    invoke: (modelId) =>
+      ai.models.generateContent({
+        model: modelId,
+        contents: request.contents,
+        config: request.config,
+      }),
+  });
 
-    // Automatic 404 fallback via /v1beta/models
-    const discoveredModels = await fetchAvailableGeminiModels(apiKey);
-    const fallbackCandidates = discoveredModels.filter((m) => m.id !== targetModel);
-    const fallbackModel = pickBestFlashModel(fallbackCandidates, DEFAULT_GEMINI_MODEL);
+  options?.onModelResolved?.({
+    modelUsed: outcome.modelUsed,
+    requestedModel: targetModel,
+    usedFallback: outcome.usedFallback,
+    discoveredModels,
+  });
 
-    if (!fallbackModel || fallbackModel === targetModel) {
-      throw err;
-    }
-
-    const retryResponse = await ai.models.generateContent({
-      model: fallbackModel,
-      contents: request.contents,
-      config: request.config,
-    });
-
-    onModelFallback?.(fallbackModel, discoveredModels);
-    return { response: retryResponse, resolvedModel: fallbackModel };
-  }
+  return {
+    response: outcome.result,
+    resolvedModel: outcome.modelUsed,
+    requestedModel: targetModel,
+    usedFallback: outcome.usedFallback,
+  };
 }
 
 export interface GeminiVerificationResult {
@@ -156,10 +174,9 @@ export interface GeminiVerificationResult {
 }
 
 /**
- * Two-step API key validation and automatic model discovery:
- * 1. Fetches `GET /v1beta/models?key={apiKey}` to validate the key and list `generateContent` models.
- * 2. Uses `preferredModel` (default `gemini-3.8-flash`) if available, or falls back to the newest
- *    available `flash` model, and confirms live generation via `@google/genai`.
+ * Validates the user's Gemini API key purely via `GET /v1beta/models?key={apiKey}`
+ * WITHOUT running a live `generateContent` call so temporary 503 demand spikes on any
+ * single model never block app startup.
  */
 export async function verifyGeminiApiKey(
   apiKey: string,
@@ -177,75 +194,25 @@ export async function verifyGeminiApiKey(
     };
   }
 
-  let availableModels: GeminiModelOption[] = [];
   try {
-    availableModels = await fetchAvailableGeminiModels(trimmed);
+    const availableModels = await fetchAvailableGeminiModels(trimmed);
+    const resolvedModel = pickBestFlashModel(availableModels, normalizedPreferred);
+
+    return {
+      valid: true,
+      detail:
+        availableModels.length > 0
+          ? `Key verified via /v1beta/models · ${availableModels.length} text model(s) available · Selected: ${resolvedModel}`
+          : `Key verified via /v1beta/models · Selected: ${resolvedModel}`,
+      resolvedModel,
+      availableModels,
+    };
   } catch (err) {
     return {
       valid: false,
       detail: err instanceof Error ? err.message : 'Unable to verify Gemini API key.',
       resolvedModel: normalizedPreferred,
       availableModels: [],
-    };
-  }
-
-  const initialModel = pickBestFlashModel(availableModels, normalizedPreferred);
-  const fellBackBeforeTest = initialModel !== normalizedPreferred;
-
-  try {
-    let finalModel = initialModel;
-    const { response, resolvedModel } = await generateContentWithFallback(
-      trimmed,
-      initialModel,
-      { contents: 'Respond with the single word READY.' },
-      (fallback) => {
-        finalModel = fallback;
-      }
-    );
-    finalModel = resolvedModel;
-
-    const text = (response.text ?? '').trim();
-    if (!text) {
-      return {
-        valid: false,
-        detail: `Gemini API returned an empty response from ${finalModel}.`,
-        resolvedModel: finalModel,
-        availableModels,
-      };
-    }
-
-    return {
-      valid: true,
-      detail:
-        fellBackBeforeTest || finalModel !== normalizedPreferred
-          ? `Connected · ${finalModel} (auto-selected newest available Flash model)`
-          : `Connected · ${finalModel}`,
-      resolvedModel: finalModel,
-      availableModels,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to verify Gemini API key.';
-    if (msg.includes('API_KEY_INVALID') || msg.includes('400') || msg.includes('403')) {
-      return {
-        valid: false,
-        detail: 'Invalid or restricted Gemini API key. Check your key at aistudio.google.com/apikey.',
-        resolvedModel: initialModel,
-        availableModels,
-      };
-    }
-    if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
-      return {
-        valid: false,
-        detail: 'Gemini free-tier rate limit reached momentarily. Please wait a moment and retry.',
-        resolvedModel: initialModel,
-        availableModels,
-      };
-    }
-    return {
-      valid: false,
-      detail: msg,
-      resolvedModel: initialModel,
-      availableModels,
     };
   }
 }
@@ -257,11 +224,12 @@ export async function runFactAndGapAudit(
   apiKey: string,
   params: {
     model?: string;
+    availableModels?: GeminiModelOption[];
     cvDocs: ParsedSourceDocument[];
     careerNotesText: string;
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
-    onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void;
+    onModelResolved?: (info: ModelCompletionInfo) => void;
   }
 ): Promise<AuditResult> {
   const systemInstruction = `You are a rigorous, strictly honest career auditor preparing a candidate's application.
@@ -296,87 +264,91 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
     },
   ];
 
-  const { response } = await generateContentWithFallback(
-    apiKey,
-    params.model || DEFAULT_GEMINI_MODEL,
-    {
-      contents: { parts },
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            candidateName: {
-              type: Type.STRING,
-              description: 'Full name extracted from the candidate CV.',
-            },
-            verifiedSummary: {
-              type: Type.STRING,
-              description:
-                'Concise 2-3 sentence factual summary of the candidate profile verified directly from CV and Career Notes.',
-            },
-            detectedGapsCount: {
-              type: Type.INTEGER,
-              description: 'Number of unexplained employment timeline gaps found.',
-            },
-            missingRequirementsCount: {
-              type: Type.INTEGER,
-              description: 'Number of essential or desirable job requirements not evidenced in CV.',
-            },
-            ambiguousItemsCount: {
-              type: Type.INTEGER,
-              description: 'Number of ambiguous dates, scope, or team sizes found.',
-            },
-            readyWithoutQuestions: {
-              type: Type.BOOLEAN,
-              description: 'True only if zero clarification questions are needed.',
-            },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  id: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    description: 'One of: timeline_gap, missing_requirement, ambiguous_scope',
+  const { response, resolvedModel, requestedModel, usedFallback } =
+    await generateContentWithFallback(
+      apiKey,
+      params.model || DEFAULT_GEMINI_MODEL,
+      {
+        contents: { parts },
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              candidateName: {
+                type: Type.STRING,
+                description: 'Full name extracted from the candidate CV.',
+              },
+              verifiedSummary: {
+                type: Type.STRING,
+                description:
+                  'Concise 2-3 sentence factual summary of the candidate profile verified directly from CV and Career Notes.',
+              },
+              detectedGapsCount: {
+                type: Type.INTEGER,
+                description: 'Number of unexplained employment timeline gaps found.',
+              },
+              missingRequirementsCount: {
+                type: Type.INTEGER,
+                description: 'Number of essential or desirable job requirements not evidenced in CV.',
+              },
+              ambiguousItemsCount: {
+                type: Type.INTEGER,
+                description: 'Number of ambiguous dates, scope, or team sizes found.',
+              },
+              readyWithoutQuestions: {
+                type: Type.BOOLEAN,
+                description: 'True only if zero clarification questions are needed.',
+              },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    category: {
+                      type: Type.STRING,
+                      description: 'One of: timeline_gap, missing_requirement, ambiguous_scope',
+                    },
+                    severity: {
+                      type: Type.STRING,
+                      description: 'One of: essential, desirable, clarification',
+                    },
+                    title: {
+                      type: Type.STRING,
+                      description: 'Short plain-text heading describing the gap or item.',
+                    },
+                    question: {
+                      type: Type.STRING,
+                      description: 'Specific, honest question to ask the candidate.',
+                    },
+                    contextFromSource: {
+                      type: Type.STRING,
+                      description: 'Exact brief quote or date reference from the CV or Job Description.',
+                    },
                   },
-                  severity: {
-                    type: Type.STRING,
-                    description: 'One of: essential, desirable, clarification',
-                  },
-                  title: {
-                    type: Type.STRING,
-                    description: 'Short plain-text heading describing the gap or item.',
-                  },
-                  question: {
-                    type: Type.STRING,
-                    description: 'Specific, honest question to ask the candidate.',
-                  },
-                  contextFromSource: {
-                    type: Type.STRING,
-                    description: 'Exact brief quote or date reference from the CV or Job Description.',
-                  },
+                  required: ['id', 'category', 'severity', 'title', 'question', 'contextFromSource'],
                 },
-                required: ['id', 'category', 'severity', 'title', 'question', 'contextFromSource'],
               },
             },
+            required: [
+              'candidateName',
+              'verifiedSummary',
+              'detectedGapsCount',
+              'missingRequirementsCount',
+              'ambiguousItemsCount',
+              'readyWithoutQuestions',
+              'questions',
+            ],
           },
-          required: [
-            'candidateName',
-            'verifiedSummary',
-            'detectedGapsCount',
-            'missingRequirementsCount',
-            'ambiguousItemsCount',
-            'readyWithoutQuestions',
-            'questions',
-          ],
         },
       },
-    },
-    params.onModelFallback
-  );
+      {
+        availableModels: params.availableModels,
+        onModelResolved: params.onModelResolved,
+      }
+    );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -411,6 +383,8 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
     ambiguousItemsCount: normalizedQuestions.filter((q) => q.category === 'ambiguous_scope').length,
     questions: normalizedQuestions,
     readyWithoutQuestions: normalizedQuestions.length === 0,
+    completedByModel: resolvedModel,
+    fallbackFromModel: usedFallback ? requestedModel : undefined,
   };
 }
 
@@ -421,6 +395,7 @@ export async function generateTailoredApplication(
   apiKey: string,
   params: {
     model?: string;
+    availableModels?: GeminiModelOption[];
     cvDocs: ParsedSourceDocument[];
     writingExampleDocs: ParsedSourceDocument[];
     careerNotesText: string;
@@ -428,7 +403,7 @@ export async function generateTailoredApplication(
     skippedQuestions: Array<{ title: string; question: string }>;
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
-    onModelFallback?: (resolvedModel: string, discoveredModels: GeminiModelOption[]) => void;
+    onModelResolved?: (info: ModelCompletionInfo) => void;
   }
 ): Promise<TailoredOutput> {
   const systemInstruction = `You are an executive career writer who produces strictly honest, ATS-optimised CVs and authentically human cover letters.
@@ -492,7 +467,8 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
     },
   ];
 
-  const { response } = await generateContentWithFallback(
+  const { response, resolvedModel, requestedModel, usedFallback } =
+    await generateContentWithFallback(
     apiKey,
     params.model || DEFAULT_GEMINI_MODEL,
     {
@@ -646,7 +622,10 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
         },
       },
     },
-    params.onModelFallback
+    {
+      availableModels: params.availableModels,
+      onModelResolved: params.onModelResolved,
+    }
   );
 
   const rawText = (response.text ?? '').trim();
@@ -654,5 +633,10 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
     throw new Error('Gemini returned an empty generation response. Please retry.');
   }
 
-  return JSON.parse(rawText) as TailoredOutput;
+  const parsed = JSON.parse(rawText) as TailoredOutput;
+  return {
+    ...parsed,
+    completedByModel: resolvedModel,
+    fallbackFromModel: usedFallback ? requestedModel : undefined,
+  };
 }

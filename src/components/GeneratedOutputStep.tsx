@@ -71,6 +71,21 @@ export function GeneratedOutputStep({
             Both documents are formatted with clean headings and bullet lists for ATS readability
             and strictly bounded to your verified facts.
           </p>
+          {output.completedByModel && (
+            <p className="mt-2 text-xs text-slate-500">
+              Generated with{' '}
+              <span className="font-mono font-semibold text-slate-700">
+                {output.completedByModel}
+              </span>
+              {output.fallbackFromModel && (
+                <span>
+                  {' '}
+                  (automatic fallback from{' '}
+                  <span className="font-mono text-slate-600">{output.fallbackFromModel}</span>)
+                </span>
+              )}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">

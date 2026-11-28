@@ -1,5 +1,11 @@
+import { useState } from 'react';
 import { CheckCircle2, AlertCircle, Settings, ShieldCheck } from 'lucide-react';
 import type { ConnectionStatus, MainView } from '../types';
+import {
+  buildModelDropdownOptions,
+  DEFAULT_GEMINI_MODEL,
+  normalizeModelId,
+} from '../utils/geminiModels';
 import { BrandLogo } from './BrandLogo';
 
 interface TopBarProps {
@@ -8,6 +14,8 @@ interface TopBarProps {
   onOpenSettings: () => void;
   showWorkspaceNav: boolean;
   connectionStatus: ConnectionStatus;
+  selectedGeminiModel: string;
+  onSelectGeminiModel: (modelId: string) => void;
   isSandbox: boolean;
   onExitSandbox?: () => void;
 }
@@ -18,11 +26,23 @@ export function TopBar({
   onOpenSettings,
   showWorkspaceNav,
   connectionStatus,
+  selectedGeminiModel,
+  onSelectGeminiModel,
   isSandbox,
   onExitSandbox,
 }: TopBarProps) {
+  const [isCustomMode, setIsCustomMode] = useState(false);
+  const [customDraft, setCustomDraft] = useState('');
+
   const driveConnected = isSandbox || (connectionStatus.driveAuthState === 'passed' && connectionStatus.hasRequiredScopes);
   const geminiConnected = isSandbox || connectionStatus.geminiState === 'passed';
+  const activeModel =
+    normalizeModelId(selectedGeminiModel || connectionStatus.activeGeminiModel) ||
+    DEFAULT_GEMINI_MODEL;
+  const modelOptions = buildModelDropdownOptions(
+    connectionStatus.availableGeminiModels,
+    activeModel
+  );
 
   const shortScopes = isSandbox
     ? 'drive.file · drive.readonly (Preview)'
@@ -183,20 +203,90 @@ export function TopBar({
               /
             </span>
 
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               {geminiConnected ? (
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
               ) : (
                 <AlertCircle className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
               )}
-              <span className="font-semibold text-slate-800 whitespace-nowrap">Gemini API:</span>
-              <span className="text-slate-700">
-                {isSandbox
-                  ? `Local Preview Engine · ${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'}`
-                  : geminiConnected
-                    ? `Connected · ${connectionStatus.activeGeminiModel || 'gemini-3.8-flash'}`
-                    : 'API key required'}
-              </span>
+              <span className="font-semibold text-slate-800 whitespace-nowrap">Gemini:</span>
+              {!geminiConnected && (
+                <span className="text-slate-700 whitespace-nowrap">API key required ·</span>
+              )}
+              {isSandbox && (
+                <span className="text-slate-500 whitespace-nowrap">Preview ·</span>
+              )}
+              <label htmlFor="header-gemini-model-select" className="sr-only">
+                Active Gemini Model
+              </label>
+              <select
+                id="header-gemini-model-select"
+                aria-label="Active Gemini Model"
+                value={isCustomMode ? '__custom__' : activeModel}
+                onChange={(e) => {
+                  if (e.target.value === '__custom__') {
+                    setIsCustomMode(true);
+                    setCustomDraft(activeModel);
+                    return;
+                  }
+                  setIsCustomMode(false);
+                  onSelectGeminiModel(e.target.value);
+                }}
+                className="max-w-[230px] sm:max-w-[270px] rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-900 focus:border-accent-700 focus:outline-none"
+              >
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                  </option>
+                ))}
+                <option value="__custom__">Custom model ID...</option>
+              </select>
+
+              {isCustomMode && (
+                <span className="inline-flex items-center gap-1">
+                  <input
+                    id="header-custom-gemini-model"
+                    type="text"
+                    value={customDraft}
+                    onChange={(e) => setCustomDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const cleaned = normalizeModelId(customDraft);
+                        if (cleaned) {
+                          onSelectGeminiModel(cleaned);
+                          setIsCustomMode(false);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setIsCustomMode(false);
+                      }
+                    }}
+                    placeholder="model-id"
+                    aria-label="Custom Gemini model ID"
+                    className="w-36 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-900 focus:border-accent-700 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleaned = normalizeModelId(customDraft);
+                      if (cleaned) {
+                        onSelectGeminiModel(cleaned);
+                        setIsCustomMode(false);
+                      }
+                    }}
+                    className="rounded bg-accent-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-accent-800"
+                  >
+                    Set
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomMode(false)}
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
             </div>
           </div>
 

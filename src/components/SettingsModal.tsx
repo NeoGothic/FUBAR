@@ -19,7 +19,11 @@ import type {
 } from '../types';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
 import { formatFileSize } from '../utils/folderName';
-import { DEFAULT_GEMINI_MODEL, normalizeModelId } from '../utils/geminiModels';
+import {
+  buildModelDropdownOptions,
+  DEFAULT_GEMINI_MODEL,
+  normalizeModelId,
+} from '../utils/geminiModels';
 
 interface SettingsModalProps {
   open: boolean;
@@ -568,8 +572,8 @@ export function SettingsModal({
                     </h3>
                     <p className="text-[11px] text-slate-500">
                       Populated from <span className="font-mono">/v1beta/models</span>. Defaults to{' '}
-                      <span className="font-mono">{DEFAULT_GEMINI_MODEL}</span> with automatic Flash
-                      fallback on 404.
+                      <span className="font-mono">{DEFAULT_GEMINI_MODEL}</span> with automatic retry
+                      and fallback on 503/429/404.
                     </p>
                   </div>
                   <button
@@ -607,29 +611,14 @@ export function SettingsModal({
                       }}
                       className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-accent-700 focus:outline-none"
                     >
-                      {(() => {
-                        const baseList = connectionStatus.availableGeminiModels ?? [];
-                        const ids = new Set<string>(baseList.map((m) => m.id));
-                        const options = [...baseList];
-                        if (!ids.has(DEFAULT_GEMINI_MODEL)) {
-                          options.unshift({
-                            id: DEFAULT_GEMINI_MODEL,
-                            displayName: 'Gemini 3.8 Flash (Default)',
-                          });
-                          ids.add(DEFAULT_GEMINI_MODEL);
-                        }
-                        if (selectedModelInput && !ids.has(selectedModelInput)) {
-                          options.unshift({
-                            id: selectedModelInput,
-                            displayName: `${selectedModelInput} (Saved)`,
-                          });
-                        }
-                        return options.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id === m.displayName ? m.id : `${m.id} — ${m.displayName}`}
-                          </option>
-                        ));
-                      })()}
+                      {buildModelDropdownOptions(
+                        connectionStatus.availableGeminiModels ?? [],
+                        selectedModelInput
+                      ).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id === m.displayName ? m.id : `${m.id} — ${m.displayName}`}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -645,11 +634,21 @@ export function SettingsModal({
                       type="text"
                       value={customModelInput}
                       onChange={(e) => setCustomModelInput(e.target.value)}
-                      placeholder="e.g. gemini-3.8-flash"
+                      placeholder="e.g. gemini-3.5-flash-lite"
                       className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
                     />
                   </div>
                 </div>
+
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  Free-tier API keys should use{' '}
+                  <code className="font-mono text-slate-800">gemini-3.5-flash-lite</code> or{' '}
+                  <code className="font-mono text-slate-800">gemini-3.1-flash-lite</code>. Paid /
+                  billing-enabled API keys can select{' '}
+                  <code className="font-mono text-slate-800">gemini-3.8-flash</code>,{' '}
+                  <code className="font-mono text-slate-800">gemini-4-hydrogen</code>, or{' '}
+                  <code className="font-mono text-slate-800">Pro</code> models.
+                </p>
               </div>
 
               <div className="max-w-xs">

@@ -61,6 +61,7 @@ import {
   generateTailoredApplication,
   runFactAndGapAudit,
   verifyGeminiApiKey,
+  type ModelCompletionInfo,
 } from './services/geminiService';
 import {
   createSandboxExportResult,
@@ -218,23 +219,35 @@ export default function App() {
     []
   );
 
-  const handleModelFallback = useCallback(
-    (resolvedModel: string, discoveredModels: GeminiModelOption[]) => {
-      saveGeminiModel(resolvedModel);
-      setSettings((prev) => ({ ...prev, geminiModel: resolvedModel }));
+  const handleSelectGeminiModel = useCallback((modelId: string) => {
+    const effectiveModel = normalizeModelId(modelId) || DEFAULT_GEMINI_MODEL;
+    saveGeminiModel(effectiveModel);
+    setSettings((prev) => ({ ...prev, geminiModel: effectiveModel }));
+    setConnectionStatus((prev) => ({
+      ...prev,
+      activeGeminiModel: effectiveModel,
+      geminiDetail:
+        prev.geminiState === 'passed'
+          ? prev.availableGeminiModels.length > 0
+            ? `Key verified via /v1beta/models · ${prev.availableGeminiModels.length} text model(s) available · Selected: ${effectiveModel}`
+            : `Selected model: ${effectiveModel}`
+          : prev.geminiDetail,
+    }));
+  }, []);
+
+  const handleModelResolved = useCallback((info: ModelCompletionInfo) => {
+    if (info.discoveredModels && info.discoveredModels.length > 0) {
       setConnectionStatus((prev) => ({
         ...prev,
-        activeGeminiModel: resolvedModel,
-        availableGeminiModels:
-          discoveredModels.length > 0 ? discoveredModels : prev.availableGeminiModels,
-        geminiDetail: `Automatically switched to ${resolvedModel} after model discovery via /v1beta/models.`,
+        availableGeminiModels: info.discoveredModels ?? prev.availableGeminiModels,
       }));
+    }
+    if (info.usedFallback) {
       setSuccessBanner(
-        `Requested Gemini model was unavailable (404). Automatically switched to ${resolvedModel}.`
+        `${info.requestedModel} was temporarily unavailable — completed automatically with ${info.modelUsed}.`
       );
-    },
-    []
-  );
+    }
+  }, []);
 
   const enterSandboxPreview = useCallback(() => {
     const activeModel = normalizeModelId(settingsRef.current.geminiModel) || DEFAULT_GEMINI_MODEL;
@@ -280,7 +293,7 @@ export default function App() {
    * Automatic Startup Access Check (Section 1):
    * 1. Check OAuth Client ID (env or localStorage).
    * 2. Attempt silent GIS acquisition (`prompt: ''`) or validate cached token against `drive/v3/about?fields=user` + required scopes.
-   * 3. Two-step Gemini API key check via `/v1beta/models` + `gemini-3.8-flash` (with automatic newest Flash fallback).
+   * 3. Validate Gemini API key purely via `GET /v1beta/models` (no live inference call so temporary 503 spikes never block startup).
    * 4. If both valid, detect existing Root Folder + subfolders automatically without creating duplicates.
    */
   const runStartupAccessCheck = useCallback(
@@ -307,8 +320,8 @@ export default function App() {
         hasRequiredScopes: false,
         geminiState: geminiKey ? 'checking' : 'action_required',
         geminiDetail: geminiKey
-          ? `Validating key via /v1beta/models and testing ${targetModel}...`
-          : 'Not set. Paste a free Gemini API key from Google AI Studio.',
+          ? 'Validating key and fetching available models via /v1beta/models...'
+          : 'Not set. Paste a free or paid Gemini API key from Google AI Studio.',
         activeGeminiModel: targetModel,
         availableGeminiModels: [],
         foldersState: 'action_required',
@@ -782,7 +795,7 @@ export default function App() {
       let result: AuditResult;
       if (isSandbox) {
         await new Promise((r) => setTimeout(r, 350));
-        result = runSandboxAudit(jobInput, careerNotesContent);
+        result = runSandboxAudit(jobInput, careerNotesContent, settings.geminiModel);
       } else {
         if (!accessToken || !settings.geminiApiKey || !settings.folders) {
           throw new Error('Google Drive or Gemini API connection is missing.');
@@ -797,11 +810,12 @@ export default function App() {
 
         result = await runFactAndGapAudit(settings.geminiApiKey, {
           model: settings.geminiModel,
+          availableModels: connectionStatus.availableGeminiModels,
           cvDocs: parsedCvs,
           careerNotesText: freshNotes,
           jobInput,
           spellingLocale: settings.spellingLocale,
-          onModelFallback: handleModelFallback,
+          onModelResolved: handleModelResolved,
         });
       }
 
@@ -886,6 +900,7 @@ export default function App() {
           confirmedAnswers,
           skippedQuestions,
           spellingLocale: settings.spellingLocale,
+          modelUsed: settings.geminiModel,
         });
         exportRes = createSandboxExportResult(folderName, jobInput.jobTitle);
       } else {
@@ -906,6 +921,7 @@ export default function App() {
 
         output = await generateTailoredApplication(settings.geminiApiKey, {
           model: settings.geminiModel,
+          availableModels: connectionStatus.availableGeminiModels,
           cvDocs: parsedCvs,
           writingExampleDocs: parsedWriting,
           careerNotesText: updatedNotes,
@@ -913,7 +929,7 @@ export default function App() {
           skippedQuestions,
           jobInput,
           spellingLocale: settings.spellingLocale,
-          onModelFallback: handleModelFallback,
+          onModelResolved: handleModelResolved,
         });
 
         // 3. Create `{job_title}-{date}-{job_source}` folder & upload editable Google Docs
@@ -944,13 +960,19 @@ export default function App() {
       setApplicationHistory(nextHistory);
       setWorkflowStep('generated_output');
 
+      const modelSuffix = output.completedByModel
+        ? output.fallbackFromModel
+          ? ` Completed with ${output.completedByModel} (automatic fallback from ${output.fallbackFromModel}).`
+          : ` Completed with ${output.completedByModel}.`
+        : '';
+
       if (confirmedAnswers.length > 0) {
         setSuccessBanner(
-          `Appended ${confirmedAnswers.length} verified clarification(s) to Verified Career Notes and exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}".`
+          `Appended ${confirmedAnswers.length} verified clarification(s) to Verified Career Notes and exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}".${modelSuffix}`
         );
       } else {
         setSuccessBanner(
-          `Exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}" inside "${exportRes.folderName}".`
+          `Exported "${exportRes.cvDocName}" and "${exportRes.coverLetterDocName}" inside "${exportRes.folderName}".${modelSuffix}`
         );
       }
     } catch (err) {
@@ -1044,6 +1066,8 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         showWorkspaceNav={stage === 'workspace'}
         connectionStatus={connectionStatus}
+        selectedGeminiModel={settings.geminiModel}
+        onSelectGeminiModel={handleSelectGeminiModel}
         isSandbox={isSandbox}
         onExitSandbox={() => {
           setIsSandbox(false);
@@ -1106,6 +1130,7 @@ export default function App() {
           connectionStatus={connectionStatus}
           initialClientId={settings.googleClientId}
           initialGeminiKey={settings.geminiApiKey}
+          selectedGeminiModel={settings.geminiModel}
           isCheckingStartup={isCheckingStartup}
           isSigningInGoogle={isSigningInGoogle}
           isTestingGemini={isTestingGemini}
@@ -1113,6 +1138,7 @@ export default function App() {
           onSaveClientId={handleSaveClientId}
           onSignInGoogle={handleSignInGoogle}
           onSaveAndVerifyGemini={handleSaveAndVerifyGemini}
+          onSelectGeminiModel={handleSelectGeminiModel}
           onRecheckAll={() => runStartupAccessCheck(undefined, accessToken)}
           onContinueToFolders={() =>
             setStage(settings.folders ? 'workspace' : 'folder_onboarding')
