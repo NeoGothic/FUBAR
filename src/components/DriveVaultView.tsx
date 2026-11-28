@@ -11,6 +11,11 @@ import {
 import type { ApplicationRecord, DriveFile, WorkspaceFolders } from '../types';
 import { formatFileSize, formatShortDate } from '../utils/folderName';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
+import { sanitizeHttpUrl } from '../utils/jobUrl';
+import {
+  WritingVoicePromptCallout,
+  WritingVoicePromptModal,
+} from './WritingVoicePromptModal';
 
 interface DriveVaultViewProps {
   folders: WorkspaceFolders;
@@ -48,6 +53,7 @@ export function DriveVaultView({
   onRequestDeleteFile,
 }: DriveVaultViewProps) {
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [voicePromptOpen, setVoicePromptOpen] = useState(false);
   const cvInputRef = useRef<HTMLInputElement | null>(null);
   const writingInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -192,6 +198,12 @@ export function DriveVaultView({
           </table>
         </div>
       )}
+
+      {bucket === 'writing' && (
+        <div className="border-t border-slate-100 px-6 pb-5 pt-1">
+          <WritingVoicePromptCallout onOpenPrompt={() => setVoicePromptOpen(true)} />
+        </div>
+      )}
     </section>
   );
 
@@ -318,12 +330,39 @@ export function DriveVaultView({
                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
                   )}
+                  {record.detailsDocLink && (
+                    <a
+                      href={record.detailsDocLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-950 hover:underline whitespace-nowrap"
+                    >
+                      <span>Details Doc</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                  {sanitizeHttpUrl(record.jobUrl) && (
+                    <a
+                      href={sanitizeHttpUrl(record.jobUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-950 hover:underline whitespace-nowrap"
+                    >
+                      <span>Job Advert</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
                 </div>
               </div>
             ))}
           </div>
         )}
       </section>
+
+      <WritingVoicePromptModal
+        open={voicePromptOpen}
+        onClose={() => setVoicePromptOpen(false)}
+      />
     </section>
   );
 }

@@ -17,6 +17,7 @@ import {
   pickBestFlashModel,
   type RawGoogleModelEntry,
 } from '../utils/geminiModels';
+import { BLOCKED_FETCH_MESSAGE, sanitizeHttpUrl } from '../utils/jobUrl';
 
 export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 
@@ -639,4 +640,87 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
     completedByModel: resolvedModel,
     fallbackFromModel: usedFallback ? requestedModel : undefined,
   };
+}
+
+export interface JobUrlFetchResult {
+  ok: boolean;
+  jobTitle?: string;
+  jobDescription?: string;
+  message: string;
+}
+
+/**
+ * Attempts to extract the Job Title and Job Description from a job posting URL using
+ * Gemini's URL context tool. Gracefully handles blocked job boards (LinkedIn, Indeed, etc.)
+ * without throwing an uncaught error.
+ */
+export async function fetchJobDetailsFromUrl(
+  apiKey: string,
+  params: {
+    url: string;
+    model?: string;
+    availableModels?: GeminiModelOption[];
+  }
+): Promise<JobUrlFetchResult> {
+  const cleanUrl = sanitizeHttpUrl(params.url);
+  if (!cleanUrl) {
+    return {
+      ok: false,
+      message: 'Please enter a valid http:// or https:// job posting URL.',
+    };
+  }
+
+  try {
+    const { response } = await generateContentWithFallback(
+      apiKey,
+      params.model || DEFAULT_GEMINI_MODEL,
+      {
+        contents: `Visit the following job posting URL and extract the exact job title and full job description text verbatim.
+URL: ${cleanUrl}
+
+If the page is behind a login wall, blocked by bot protection, returns an error, or does not contain a readable job description, respond with exact JSON:
+{"blocked": true, "jobTitle": "", "jobDescription": ""}
+
+Otherwise respond ONLY with valid JSON (no markdown fences) matching:
+{"blocked": false, "jobTitle": "...", "jobDescription": "..."}`,
+        config: {
+          tools: [{ urlContext: {} }],
+        },
+      },
+      {
+        availableModels: params.availableModels,
+      }
+    );
+
+    const rawText = (response.text ?? '').trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      return { ok: false, message: BLOCKED_FETCH_MESSAGE };
+    }
+
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      blocked?: boolean;
+      jobTitle?: string;
+      jobDescription?: string;
+    };
+
+    const extractedTitle = (parsed.jobTitle ?? '').trim();
+    const extractedDesc = (parsed.jobDescription ?? '').trim();
+
+    if (parsed.blocked || extractedDesc.length < 60) {
+      return { ok: false, message: BLOCKED_FETCH_MESSAGE };
+    }
+
+    return {
+      ok: true,
+      jobTitle: extractedTitle || undefined,
+      jobDescription: extractedDesc,
+      message: 'Imported job details from the URL. Please review before running the audit.',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: BLOCKED_FETCH_MESSAGE,
+    };
+  }
 }

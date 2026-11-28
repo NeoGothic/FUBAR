@@ -13,11 +13,15 @@ import type {
   AuditResult,
   QuestionResponse,
 } from '../types';
+import type { ProcessTrackerState } from '../utils/processProgress';
+import { AuditProgressTracker } from './AuditProgressTracker';
 
 interface AuditGateStepProps {
   auditResult: AuditResult;
   responses: Record<string, QuestionResponse>;
   isGenerating: boolean;
+  processTracker: ProcessTrackerState | null;
+  includeBritishBanter: boolean;
   onUpdateResponse: (questionId: string, next: Partial<QuestionResponse>) => void;
   onBackToJobDetails: () => void;
   onProceedToGenerate: () => void;
@@ -50,6 +54,8 @@ export function AuditGateStep({
   auditResult,
   responses,
   isGenerating,
+  processTracker,
+  includeBritishBanter,
   onUpdateResponse,
   onBackToJobDetails,
   onProceedToGenerate,
@@ -95,19 +101,27 @@ export function AuditGateStep({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onBackToJobDetails}
-          disabled={isGenerating}
-          className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Edit Job Details</span>
-        </button>
+        {!isGenerating && (
+          <button
+            type="button"
+            onClick={onBackToJobDetails}
+            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Edit Job Details</span>
+          </button>
+        )}
       </div>
 
-      {/* Verified Baseline Summary */}
-      <div className="rounded-lg border border-slate-200 bg-white p-5">
+      {isGenerating && processTracker?.mode === 'generate' ? (
+        <AuditProgressTracker
+          tracker={processTracker}
+          includeBritishBanter={includeBritishBanter}
+        />
+      ) : (
+        <>
+          {/* Verified Baseline Summary */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
@@ -264,20 +278,22 @@ export function AuditGateStep({
           {isGenerating ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              <span>Generating &amp; Exporting Google Docs...</span>
+              <span>Generating Tailored CV &amp; Cover Letter...</span>
             </>
           ) : (
             <>
               <span>
                 {answeredCount > 0
-                  ? 'Save Notes & Generate Documents'
-                  : 'Generate Tailored Documents'}
+                  ? 'Save Notes & Generate Tailored CV & Cover Letter'
+                  : 'Generate Tailored CV & Cover Letter'}
               </span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </>
           )}
         </button>
       </div>
+        </>
+      )}
     </section>
   );
 }

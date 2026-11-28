@@ -104,6 +104,7 @@ export const SANDBOX_SAMPLE_JOB: JobInput = {
   jobTitle: 'IT Manager',
   date: 'November 2026',
   jobSource: 'Indeed',
+  jobUrl: 'https://www.indeed.co.uk/viewjob?jk=7f9a2b4c8d1e3f5a',
   jobDescription: `We are seeking an experienced IT Manager to lead our UK infrastructure, service delivery, and cyber resilience function across 5 regional offices (circa 450 users).
 
 Key Responsibilities:
@@ -349,8 +350,10 @@ export function generateSandboxTailoredOutput(params: {
 
 export function createSandboxExportResult(
   folderName: string,
-  jobTitle: string
+  jobTitle: string,
+  jobUrl?: string
 ): ExportedDocsResult {
+  const cleanUrl = jobUrl && /^https?:\/\//i.test(jobUrl.trim()) ? jobUrl.trim() : undefined;
   return {
     folderId: `sandbox-app-${Date.now()}`,
     folderName,
@@ -361,6 +364,10 @@ export function createSandboxExportResult(
     coverLetterDocId: `sandbox-cl-doc-${Date.now()}`,
     coverLetterDocName: `${jobTitle.trim()} - Cover Letter`,
     coverLetterDocLink: 'https://docs.google.com/document/u/0/',
+    detailsDocId: cleanUrl ? `sandbox-details-doc-${Date.now()}` : undefined,
+    detailsDocName: cleanUrl ? 'Application Details' : undefined,
+    detailsDocLink: cleanUrl ? 'https://docs.google.com/document/u/0/' : undefined,
+    jobUrl: cleanUrl,
     isSandbox: true,
   };
 }

@@ -27,6 +27,7 @@ import {
   saveGeminiApiKey,
   saveGeminiModel,
   saveGoogleClientId,
+  saveIncludeBritishBanter,
   saveRootFolderName,
   saveSpellingLocale,
   saveWorkspaceFolders,
@@ -38,6 +39,13 @@ import {
 } from './utils/folderName';
 import { formatCareerNotesAppend } from './utils/docFormatter';
 import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './utils/geminiModels';
+import type { ProcessMode, ProcessTrackerState } from './utils/processProgress';
+import {
+  BLOCKED_FETCH_MESSAGE,
+  detectJobSourceFromUrl,
+  isCommonlyBlockedJobBoard,
+  sanitizeHttpUrl,
+} from './utils/jobUrl';
 import {
   attemptSilentGoogleAuth,
   requestGoogleAccessToken,
@@ -58,6 +66,7 @@ import {
 } from './services/googleDrive';
 import {
   fetchAvailableGeminiModels,
+  fetchJobDetailsFromUrl,
   generateTailoredApplication,
   runFactAndGapAudit,
   verifyGeminiApiKey,
@@ -79,7 +88,7 @@ import { TopBar } from './components/TopBar';
 import { ConnectionWizard } from './components/ConnectionWizard';
 import { FolderOnboarding } from './components/FolderOnboarding';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
-import { JobDetailsStep } from './components/JobDetailsStep';
+import { JobDetailsStep, type UrlFetchStatus } from './components/JobDetailsStep';
 import { AuditGateStep } from './components/AuditGateStep';
 import { GeneratedOutputStep } from './components/GeneratedOutputStep';
 import { DriveVaultView } from './components/DriveVaultView';
@@ -140,9 +149,12 @@ export default function App() {
     jobTitle: '',
     date: formatDefaultDate(),
     jobSource: '',
+    jobUrl: '',
     jobDescription: '',
   });
   const [jobErrors, setJobErrors] = useState<Record<string, string>>({});
+  const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [urlFetchStatus, setUrlFetchStatus] = useState<UrlFetchStatus | null>(null);
   const [auditResult, setAuditResult] = useState<AuditResult | null>(null);
   const [questionResponses, setQuestionResponses] = useState<Record<string, QuestionResponse>>({});
   const [tailoredOutput, setTailoredOutput] = useState<TailoredOutput | null>(null);
@@ -161,6 +173,7 @@ export default function App() {
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [processTracker, setProcessTracker] = useState<ProcessTrackerState | null>(null);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -170,6 +183,75 @@ export default function App() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const stageTimersRef = useRef<number[]>([]);
+
+  const clearStageTimers = useCallback(() => {
+    for (const id of stageTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    stageTimersRef.current = [];
+  }, []);
+
+  useEffect(() => clearStageTimers, [clearStageTimers]);
+
+  const startProcessTracker = useCallback(
+    (mode: ProcessMode, options?: { folderName?: string; modelName?: string }) => {
+      clearStageTimers();
+      const now = Date.now();
+      setProcessTracker({
+        mode,
+        activeStageIndex: 0,
+        isCompleted: false,
+        startedAt: now,
+        stageStartedAt: now,
+        folderName: options?.folderName,
+        modelName: options?.modelName,
+      });
+    },
+    [clearStageTimers]
+  );
+
+  const advanceProcessStage = useCallback((stageIndex: number) => {
+    setProcessTracker((prev) => {
+      if (!prev || prev.isCompleted) return prev;
+      if (stageIndex <= prev.activeStageIndex) return prev;
+      return {
+        ...prev,
+        activeStageIndex: stageIndex,
+        stageStartedAt: Date.now(),
+      };
+    });
+  }, []);
+
+  const scheduleSubStages = useCallback(
+    (steps: Array<{ stageIndex: number; delayMs: number }>) => {
+      clearStageTimers();
+      for (const step of steps) {
+        const timerId = window.setTimeout(() => {
+          advanceProcessStage(step.stageIndex);
+        }, step.delayMs);
+        stageTimersRef.current.push(timerId);
+      }
+    },
+    [advanceProcessStage, clearStageTimers]
+  );
+
+  const finishProcessTracker = useCallback(
+    async (finalStageIndex: number, pauseMs = 420) => {
+      clearStageTimers();
+      setProcessTracker((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          activeStageIndex: finalStageIndex,
+          isCompleted: true,
+          stageStartedAt: Date.now(),
+        };
+      });
+      await new Promise((r) => window.setTimeout(r, pauseMs));
+    },
+    [clearStageTimers]
+  );
 
   const hydrateDriveFolderData = useCallback(
     async (token: string, folders: WorkspaceFolders) => {
@@ -773,6 +855,82 @@ export default function App() {
     }
   };
 
+  // Optional smart import of Job Title & Job Description from a Job Posting URL
+  const handleFetchJobUrl = async (rawUrl: string) => {
+    const validUrl = sanitizeHttpUrl(rawUrl);
+    if (!validUrl) return;
+
+    setIsFetchingUrl(true);
+    setUrlFetchStatus(null);
+    setErrorBanner(null);
+
+    const detectedSource = detectJobSourceFromUrl(validUrl);
+    if (detectedSource) {
+      setJobInput((prev) => ({
+        ...prev,
+        jobUrl: validUrl,
+        jobSource: prev.jobSource.trim() ? prev.jobSource : detectedSource,
+      }));
+    }
+
+    try {
+      if (isSandbox) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (isCommonlyBlockedJobBoard(validUrl)) {
+          setUrlFetchStatus({ kind: 'info', message: BLOCKED_FETCH_MESSAGE });
+          return;
+        }
+        setJobInput((prev) => ({
+          ...prev,
+          jobUrl: validUrl,
+          jobTitle: prev.jobTitle.trim() ? prev.jobTitle : SANDBOX_SAMPLE_JOB.jobTitle,
+          jobSource: prev.jobSource.trim()
+            ? prev.jobSource
+            : detectedSource || SANDBOX_SAMPLE_JOB.jobSource,
+          jobDescription: SANDBOX_SAMPLE_JOB.jobDescription,
+        }));
+        setJobErrors({});
+        setUrlFetchStatus({
+          kind: 'success',
+          message:
+            'Imported sample job details from the URL. Please review before running the audit.',
+        });
+        return;
+      }
+
+      if (!settings.geminiApiKey) {
+        setUrlFetchStatus({ kind: 'info', message: BLOCKED_FETCH_MESSAGE });
+        return;
+      }
+
+      const result = await fetchJobDetailsFromUrl(settings.geminiApiKey, {
+        url: validUrl,
+        model: settings.geminiModel,
+        availableModels: connectionStatus.availableGeminiModels,
+      });
+
+      if (result.ok) {
+        setJobInput((prev) => ({
+          ...prev,
+          jobUrl: validUrl,
+          jobTitle: result.jobTitle ? result.jobTitle : prev.jobTitle,
+          jobSource: prev.jobSource.trim()
+            ? prev.jobSource
+            : detectedSource || prev.jobSource,
+          jobDescription: result.jobDescription || prev.jobDescription,
+        }));
+        setJobErrors({});
+        setUrlFetchStatus({ kind: 'success', message: result.message });
+      } else {
+        setUrlFetchStatus({ kind: 'info', message: result.message });
+      }
+    } catch {
+      setUrlFetchStatus({ kind: 'info', message: BLOCKED_FETCH_MESSAGE });
+    } finally {
+      setIsFetchingUrl(false);
+    }
+  };
+
   // Step A -> Step B: Run Pre-Generation Fact & Gap Audit
   const handleRunAudit = async () => {
     const validationErrors = validateJobInput(jobInput);
@@ -790,23 +948,51 @@ export default function App() {
     setErrorBanner(null);
     setSuccessBanner(null);
     setIsAuditing(true);
+    startProcessTracker('audit', { modelName: settings.geminiModel });
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+
+    const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 
     try {
       let result: AuditResult;
       if (isSandbox) {
-        await new Promise((r) => setTimeout(r, 350));
+        // Stage 0: Connecting to Google Drive -> Stage 1..4 stepped cleanly for live visual breakdown
+        await wait(340);
+        advanceProcessStage(1);
+        await wait(360);
+        advanceProcessStage(2);
+        await wait(380);
+        advanceProcessStage(3);
+        await wait(420);
+        advanceProcessStage(4);
+        await wait(400);
         result = runSandboxAudit(jobInput, careerNotesContent, settings.geminiModel);
       } else {
         if (!accessToken || !settings.geminiApiKey || !settings.folders) {
           throw new Error('Google Drive or Gemini API connection is missing.');
         }
-        const [parsedCvs, freshNotes] = await Promise.all([
-          Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
-          readCareerNotesDoc(accessToken, settings.folders.careerNotesDocId).catch(
-            () => careerNotesContent
-          ),
-        ]);
+
+        // Stage 0: Connecting to Google Drive (fetching active files & Career Notes)
+        const cvReadsPromise = Promise.all(
+          activeCvs.map((f) => readDriveSourceDocument(accessToken, f))
+        );
+        const notesReadPromise = readCareerNotesDoc(
+          accessToken,
+          settings.folders.careerNotesDocId
+        ).catch(() => careerNotesContent);
+
+        // Stage 1: Reading Current CV & Career Notes (parsing document structure & verified history)
+        await wait(160);
+        advanceProcessStage(1);
+        const [parsedCvs, freshNotes] = await Promise.all([cvReadsPromise, notesReadPromise]);
         setCareerNotesContent(freshNotes);
+
+        // Stage 2 -> 3 -> 4: Reading Target Job Description -> Auditing Timeline -> Comparing Documents & Keywords
+        advanceProcessStage(2);
+        scheduleSubStages([
+          { stageIndex: 3, delayMs: 1900 },
+          { stageIndex: 4, delayMs: 4200 },
+        ]);
 
         result = await runFactAndGapAudit(settings.geminiApiKey, {
           model: settings.geminiModel,
@@ -817,7 +1003,16 @@ export default function App() {
           spellingLocale: settings.spellingLocale,
           onModelResolved: handleModelResolved,
         });
+
+        // Ensure every remaining stage ticks visibly before snapping to 100%
+        clearStageTimers();
+        advanceProcessStage(3);
+        await wait(160);
+        advanceProcessStage(4);
+        await wait(180);
       }
+
+      await finishProcessTracker(4, 420);
 
       setAuditResult(result);
       const initialResponses: Record<string, QuestionResponse> = {};
@@ -829,11 +1024,16 @@ export default function App() {
       setExportedDocs(null);
       setWorkflowStep('audit_gate');
     } catch (err) {
+      clearStageTimers();
       setErrorBanner(
-        err instanceof Error ? err.message : 'Fact & Gap Audit failed. Please check your connection and retry.'
+        err instanceof Error
+          ? err.message
+          : 'Fact & Gap Audit failed. Please check your connection and retry.'
       );
     } finally {
+      clearStageTimers();
       setIsAuditing(false);
+      setProcessTracker(null);
     }
   };
 
@@ -849,6 +1049,11 @@ export default function App() {
       jobInput.date,
       jobInput.jobSource
     );
+    startProcessTracker('generate', { folderName, modelName: settings.geminiModel });
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+
+    const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+
     const todayStamp = new Date().toLocaleDateString('en-GB', {
       day: 'numeric',
       month: 'long',
@@ -894,7 +1099,15 @@ export default function App() {
       let exportRes: ExportedDocsResult;
 
       if (isSandbox) {
-        await new Promise((r) => setTimeout(r, 450));
+        await wait(340);
+        advanceProcessStage(1);
+        await wait(380);
+        advanceProcessStage(2);
+        await wait(420);
+        advanceProcessStage(3);
+        await wait(420);
+        advanceProcessStage(4);
+        await wait(380);
         output = generateSandboxTailoredOutput({
           jobInput,
           confirmedAnswers,
@@ -902,12 +1115,13 @@ export default function App() {
           spellingLocale: settings.spellingLocale,
           modelUsed: settings.geminiModel,
         });
-        exportRes = createSandboxExportResult(folderName, jobInput.jobTitle);
+        exportRes = createSandboxExportResult(folderName, jobInput.jobTitle, jobInput.jobUrl);
       } else {
         if (!accessToken || !settings.geminiApiKey) {
           throw new Error('Google Drive or Gemini API connection is missing.');
         }
 
+        // Stage 0: Analysing Writing Examples & source CV files from Drive
         const activeCvs = cvFiles.filter((f) => settings.activeCvFileIds.includes(f.id));
         const activeWriting = writingFiles.filter((f) =>
           settings.activeWritingFileIds.includes(f.id)
@@ -918,6 +1132,13 @@ export default function App() {
             Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
             Promise.all(activeWriting.map((f) => readDriveSourceDocument(accessToken, f))),
           ]);
+
+        // Stage 1 -> 2 -> 3: Mapping ATS Keywords -> Drafting Tailored CV -> Writing Human Cover Letter
+        advanceProcessStage(1);
+        scheduleSubStages([
+          { stageIndex: 2, delayMs: 2200 },
+          { stageIndex: 3, delayMs: 4800 },
+        ]);
 
         output = await generateTailoredApplication(settings.geminiApiKey, {
           model: settings.geminiModel,
@@ -932,16 +1153,30 @@ export default function App() {
           onModelResolved: handleModelResolved,
         });
 
-        // 3. Create `{job_title}-{date}-{job_source}` folder & upload editable Google Docs
+        clearStageTimers();
+        advanceProcessStage(2);
+        await wait(140);
+        advanceProcessStage(3);
+        await wait(140);
+
+        // Stage 4: Saving Editable Google Docs inside `{job_title}-{date}-{job_source}`
+        advanceProcessStage(4);
         exportRes = await exportTailoredDocsToDrive(
           accessToken,
           settings.folders.rootFolderId,
           folderName,
           jobInput.jobTitle,
           output.cv,
-          output.coverLetter
+          output.coverLetter,
+          {
+            date: jobInput.date,
+            jobSource: jobInput.jobSource,
+            jobUrl: jobInput.jobUrl,
+          }
         );
       }
+
+      await finishProcessTracker(4, 420);
 
       setTailoredOutput(output);
       setExportedDocs(exportRes);
@@ -952,9 +1187,11 @@ export default function App() {
         jobTitle: jobInput.jobTitle.trim(),
         date: jobInput.date.trim(),
         jobSource: jobInput.jobSource.trim(),
+        jobUrl: exportRes.jobUrl,
         createdAt: new Date().toISOString(),
         cvDocLink: exportRes.cvDocLink,
         coverLetterDocLink: exportRes.coverLetterDocLink,
+        detailsDocLink: exportRes.detailsDocLink,
         folderLink: exportRes.folderLink,
       });
       setApplicationHistory(nextHistory);
@@ -976,14 +1213,22 @@ export default function App() {
         );
       }
     } catch (err) {
+      clearStageTimers();
       setErrorBanner(
         err instanceof Error
           ? err.message
           : 'Generation or Google Docs export failed. Please retry.'
       );
     } finally {
+      clearStageTimers();
       setIsGenerating(false);
+      setProcessTracker(null);
     }
+  };
+
+  const handleToggleBritishBanter = (enabled: boolean) => {
+    saveIncludeBritishBanter(enabled);
+    setSettings((prev) => ({ ...prev, includeBritishBanter: enabled }));
   };
 
   const handleSaveCredentialsAndLocale = async (payload: {
@@ -991,6 +1236,7 @@ export default function App() {
     geminiApiKey: string;
     geminiModel: string;
     spellingLocale: SpellingLocale;
+    includeBritishBanter: boolean;
   }) => {
     const effectiveModel = normalizeModelId(payload.geminiModel) || DEFAULT_GEMINI_MODEL;
 
@@ -998,6 +1244,7 @@ export default function App() {
     saveGeminiApiKey(payload.geminiApiKey);
     saveGeminiModel(effectiveModel);
     saveSpellingLocale(payload.spellingLocale);
+    saveIncludeBritishBanter(payload.includeBritishBanter);
 
     setSettings((prev) => ({
       ...prev,
@@ -1005,6 +1252,7 @@ export default function App() {
       geminiApiKey: payload.geminiApiKey,
       geminiModel: effectiveModel,
       spellingLocale: payload.spellingLocale,
+      includeBritishBanter: payload.includeBritishBanter,
     }));
 
     if (isSandbox) {
@@ -1042,9 +1290,11 @@ export default function App() {
       jobTitle: '',
       date: formatDefaultDate(),
       jobSource: '',
+      jobUrl: '',
       jobDescription: '',
     });
     setJobErrors({});
+    setUrlFetchStatus(null);
     setAuditResult(null);
     setQuestionResponses({});
     setTailoredOutput(null);
@@ -1199,17 +1449,26 @@ export default function App() {
                 activeCvCount={settings.activeCvFileIds.length}
                 activeWritingCount={settings.activeWritingFileIds.length}
                 isAuditing={isAuditing}
+                processTracker={processTracker}
+                includeBritishBanter={settings.includeBritishBanter}
+                isFetchingUrl={isFetchingUrl}
+                urlFetchStatus={urlFetchStatus}
                 isSandbox={isSandbox}
                 onChangeJobInput={(next) => {
+                  if ((next.jobUrl ?? '') !== (jobInput.jobUrl ?? '')) {
+                    setUrlFetchStatus(null);
+                  }
                   setJobInput(next);
                   setJobErrors({});
                 }}
+                onFetchJobUrl={handleFetchJobUrl}
                 onSubmitAudit={() => void handleRunAudit()}
                 onLoadSampleJob={
                   isSandbox
                     ? () => {
                         setJobInput(SANDBOX_SAMPLE_JOB);
                         setJobErrors({});
+                        setUrlFetchStatus(null);
                       }
                     : undefined
                 }
@@ -1222,6 +1481,8 @@ export default function App() {
                 auditResult={auditResult}
                 responses={questionResponses}
                 isGenerating={isGenerating}
+                processTracker={processTracker}
+                includeBritishBanter={settings.includeBritishBanter}
                 onUpdateResponse={(qId, patch) => {
                   setQuestionResponses((prev) => ({
                     ...prev,
@@ -1338,6 +1599,7 @@ export default function App() {
         isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
+        onToggleBritishBanter={handleToggleBritishBanter}
         onRefreshGeminiModels={handleRefreshGeminiModels}
         onRelinkRootFolder={(name, id) => handleCreateOrVerifyFolders(name, id)}
         onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}

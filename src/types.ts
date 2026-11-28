@@ -66,6 +66,7 @@ export interface AppSettings {
   geminiModel: string;
   rootFolderName: string;
   spellingLocale: SpellingLocale;
+  includeBritishBanter: boolean;
   folders: WorkspaceFolders | null;
   activeCvFileIds: string[];
   activeWritingFileIds: string[];
@@ -75,6 +76,7 @@ export interface JobInput {
   jobTitle: string;
   date: string;
   jobSource: string;
+  jobUrl?: string;
   jobDescription: string;
 }
 
@@ -196,6 +198,10 @@ export interface ExportedDocsResult {
   coverLetterDocId: string;
   coverLetterDocName: string;
   coverLetterDocLink: string;
+  detailsDocId?: string;
+  detailsDocName?: string;
+  detailsDocLink?: string;
+  jobUrl?: string;
   isSandbox?: boolean;
 }
 
@@ -205,9 +211,11 @@ export interface ApplicationRecord {
   jobTitle: string;
   date: string;
   jobSource: string;
+  jobUrl?: string;
   createdAt: string;
   cvDocLink?: string;
   coverLetterDocLink?: string;
+  detailsDocLink?: string;
   folderLink?: string;
 }
 

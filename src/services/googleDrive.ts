@@ -7,10 +7,12 @@ import type {
   WorkspaceFolders,
 } from '../types';
 import {
+  buildApplicationDetailsHtml,
   buildCoverLetterHtml,
   buildCvHtml,
   careerNotesTextToHtml,
 } from '../utils/docFormatter';
+import { sanitizeHttpUrl } from '../utils/jobUrl';
 import { arrayBufferToBase64, extractDocxText } from '../utils/fileParser';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -489,8 +491,9 @@ export async function readDriveSourceDocument(
 }
 
 /**
- * Creates the `{job_title}-{date}-{job_source}` subfolder inside Root Folder
- * and uploads `{job_title} - CV` and `{job_title} - Cover Letter` as editable Google Docs.
+ * Creates the `{job_title}-{date}-{job_source}` subfolder inside Root Folder,
+ * uploads `{job_title} - CV` and `{job_title} - Cover Letter` as editable Google Docs,
+ * and saves an `Application Details` Google Doc containing the Job Posting URL and metadata.
  */
 export async function exportTailoredDocsToDrive(
   accessToken: string,
@@ -498,14 +501,20 @@ export async function exportTailoredDocsToDrive(
   folderName: string,
   jobTitle: string,
   cv: TailoredCV,
-  coverLetter: TailoredCoverLetter
+  coverLetter: TailoredCoverLetter,
+  jobMeta?: { date: string; jobSource: string; jobUrl?: string }
 ): Promise<ExportedDocsResult> {
   const appFolder = await findOrCreateFolder(accessToken, folderName, rootFolderId);
 
   const cvTitle = `${jobTitle.trim()} - CV`;
   const coverLetterTitle = `${jobTitle.trim()} - Cover Letter`;
+  const cleanJobUrl = sanitizeHttpUrl(jobMeta?.jobUrl);
 
-  const [cvDoc, coverLetterDoc] = await Promise.all([
+  const uploadPromises: [
+    Promise<DriveFile>,
+    Promise<DriveFile>,
+    Promise<DriveFile | null>,
+  ] = [
     createEditableGoogleDoc(accessToken, appFolder.id, cvTitle, buildCvHtml(cv)),
     createEditableGoogleDoc(
       accessToken,
@@ -513,7 +522,23 @@ export async function exportTailoredDocsToDrive(
       coverLetterTitle,
       buildCoverLetterHtml(coverLetter)
     ),
-  ]);
+    cleanJobUrl
+      ? createEditableGoogleDoc(
+          accessToken,
+          appFolder.id,
+          'Application Details',
+          buildApplicationDetailsHtml({
+            jobTitle,
+            date: jobMeta?.date ?? '',
+            jobSource: jobMeta?.jobSource ?? '',
+            jobUrl: cleanJobUrl,
+            folderName: appFolder.name,
+          })
+        )
+      : Promise.resolve(null),
+  ];
+
+  const [cvDoc, coverLetterDoc, detailsDoc] = await Promise.all(uploadPromises);
 
   return {
     folderId: appFolder.id,
@@ -528,5 +553,11 @@ export async function exportTailoredDocsToDrive(
     coverLetterDocLink:
       coverLetterDoc.webViewLink ||
       `https://docs.google.com/document/d/${coverLetterDoc.id}/edit`,
+    detailsDocId: detailsDoc?.id,
+    detailsDocName: detailsDoc?.name,
+    detailsDocLink: detailsDoc
+      ? detailsDoc.webViewLink || `https://docs.google.com/document/d/${detailsDoc.id}/edit`
+      : undefined,
+    jobUrl: cleanJobUrl || undefined,
   };
 }

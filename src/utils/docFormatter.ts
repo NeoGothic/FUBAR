@@ -316,3 +316,50 @@ export function getLocaleLabel(locale: SpellingLocale): string {
       return 'Canadian English';
   }
 }
+
+/**
+ * Generates an editable Google Doc titled `Application Details` stored inside
+ * `{job_title}-{date}-{job_source}` with role metadata and a direct clickable link
+ * back to the original job posting for interview preparation.
+ */
+export function buildApplicationDetailsHtml(params: {
+  jobTitle: string;
+  date: string;
+  jobSource: string;
+  jobUrl?: string;
+  folderName: string;
+}): string {
+  const safeUrl =
+    params.jobUrl && /^https?:\/\//i.test(params.jobUrl.trim()) ? params.jobUrl.trim() : '';
+
+  const urlRow = safeUrl
+    ? `<p><strong>Original Job Advert:</strong> <a href="${escapeHtml(safeUrl)}">${escapeHtml(
+        safeUrl
+      )}</a></p>`
+    : '<p><strong>Original Job Advert:</strong> Not provided</p>';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #111827; line-height: 1.5; font-size: 10.5pt; }
+    h1 { font-size: 17pt; margin-bottom: 6pt; color: #0f172a; }
+    h2 { font-size: 11.5pt; margin-top: 14pt; margin-bottom: 6pt; border-bottom: 1px solid #cbd5e1; padding-bottom: 2pt; color: #0f172a; }
+    p { margin: 4pt 0; }
+    a { color: #0f4c5c; }
+  </style>
+</head>
+<body>
+  <h1>Application Details — ${escapeHtml(params.jobTitle.trim())}</h1>
+  <p><strong>Role:</strong> ${escapeHtml(params.jobTitle.trim())}</p>
+  <p><strong>Application Date:</strong> ${escapeHtml(params.date.trim())}</p>
+  <p><strong>Job Source:</strong> ${escapeHtml(params.jobSource.trim())}</p>
+  <p><strong>Application Folder:</strong> ${escapeHtml(params.folderName)}</p>
+  ${urlRow}
+  <h2>Interview Preparation Notes</h2>
+  <p>Use this document to track recruiter contacts, interview dates, questions to ask, and follow-up notes for this application.</p>
+</body>
+</html>`;
+}
+

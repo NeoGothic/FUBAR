@@ -24,6 +24,10 @@ import {
   DEFAULT_GEMINI_MODEL,
   normalizeModelId,
 } from '../utils/geminiModels';
+import {
+  WritingVoicePromptCallout,
+  WritingVoicePromptModal,
+} from './WritingVoicePromptModal';
 
 interface SettingsModalProps {
   open: boolean;
@@ -42,7 +46,9 @@ interface SettingsModalProps {
     geminiApiKey: string;
     geminiModel: string;
     spellingLocale: SpellingLocale;
+    includeBritishBanter: boolean;
   }) => Promise<void>;
+  onToggleBritishBanter: (enabled: boolean) => void;
   onRefreshGeminiModels: (apiKeyOverride?: string) => Promise<void>;
   onRelinkRootFolder: (rootName: string, existingFolderId?: string) => Promise<void>;
   onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
@@ -68,6 +74,7 @@ export function SettingsModal({
   isRefreshingModels,
   onClose,
   onSaveCredentialsAndLocale,
+  onToggleBritishBanter,
   onRefreshGeminiModels,
   onRelinkRootFolder,
   onUploadFile,
@@ -87,14 +94,19 @@ export function SettingsModal({
   );
   const [customModelInput, setCustomModelInput] = useState('');
   const [localeInput, setLocaleInput] = useState<SpellingLocale>(settings.spellingLocale);
+  const [banterInput, setBanterInput] = useState<boolean>(settings.includeBritishBanter);
   const [notesDraft, setNotesDraft] = useState(careerNotesContent);
   const [localMsg, setLocalMsg] = useState<string | null>(null);
+  const [voicePromptOpen, setVoicePromptOpen] = useState(false);
 
   const cvUploadRef = useRef<HTMLInputElement | null>(null);
   const writingUploadRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setVoicePromptOpen(false);
+      return;
+    }
     setRootNameInput(settings.folders?.rootFolderName || settings.rootFolderName);
     setClientIdInput(settings.googleClientId);
     setGeminiKeyInput(settings.geminiApiKey);
@@ -102,6 +114,7 @@ export function SettingsModal({
     setSelectedModelInput(activeModel);
     setCustomModelInput('');
     setLocaleInput(settings.spellingLocale);
+    setBanterInput(settings.includeBritishBanter);
     setNotesDraft(careerNotesContent);
     setLocalMsg(null);
   }, [open, settings, careerNotesContent]);
@@ -109,11 +122,11 @@ export function SettingsModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !voicePromptOpen) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, voicePromptOpen, onClose]);
 
   if (!open) return null;
 
@@ -462,6 +475,8 @@ export function SettingsModal({
                       })
                     )}
                   </div>
+
+                  <WritingVoicePromptCallout onOpenPrompt={() => setVoicePromptOpen(true)} />
                 </div>
               </div>
             </div>
@@ -651,24 +666,54 @@ export function SettingsModal({
                 </p>
               </div>
 
-              <div className="max-w-xs">
-                <label
-                  htmlFor="settings-spelling-locale"
-                  className="block text-xs font-semibold text-slate-800"
-                >
-                  Spelling Locale
-                </label>
-                <select
-                  id="settings-spelling-locale"
-                  value={localeInput}
-                  onChange={(e) => setLocaleInput(e.target.value as SpellingLocale)}
-                  className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-accent-700 focus:outline-none"
-                >
-                  <option value="en-GB">UK English (Default)</option>
-                  <option value="en-US">US English</option>
-                  <option value="en-AU">Australian English</option>
-                  <option value="en-CA">Canadian English</option>
-                </select>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-start">
+                <div>
+                  <label
+                    htmlFor="settings-spelling-locale"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Spelling Locale
+                  </label>
+                  <select
+                    id="settings-spelling-locale"
+                    value={localeInput}
+                    onChange={(e) => setLocaleInput(e.target.value as SpellingLocale)}
+                    className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-accent-700 focus:outline-none"
+                  >
+                    <option value="en-GB">UK English (Default)</option>
+                    <option value="en-US">US English</option>
+                    <option value="en-AU">Australian English</option>
+                    <option value="en-CA">Canadian English</option>
+                  </select>
+                </div>
+
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5">
+                  <label
+                    htmlFor="settings-british-banter"
+                    className="flex cursor-pointer items-start justify-between gap-3"
+                  >
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-900">
+                        Include cheeky British banter during loading
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-500">
+                        Show dry humour in the live progress ticker. Turn off for strictly serious
+                        status updates.
+                      </span>
+                    </div>
+                    <input
+                      id="settings-british-banter"
+                      type="checkbox"
+                      checked={banterInput}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setBanterInput(next);
+                        onToggleBritishBanter(next);
+                      }}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-accent-700 focus:ring-accent-700 shrink-0"
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
@@ -685,6 +730,7 @@ export function SettingsModal({
                       geminiApiKey: geminiKeyInput.trim(),
                       geminiModel: effectiveModel,
                       spellingLocale: localeInput,
+                      includeBritishBanter: banterInput,
                     });
                     setSelectedModelInput(effectiveModel);
                     setCustomModelInput('');
@@ -728,6 +774,11 @@ export function SettingsModal({
           )}
         </div>
       </div>
+
+      <WritingVoicePromptModal
+        open={voicePromptOpen}
+        onClose={() => setVoicePromptOpen(false)}
+      />
     </div>
   );
 }

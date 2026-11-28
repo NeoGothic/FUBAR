@@ -7,6 +7,7 @@ const STORAGE_KEYS = {
   geminiModel: 'fubar_gemini_model',
   rootFolderName: 'fubar_root_folder_name',
   spellingLocale: 'fubar_spelling_locale',
+  britishBanter: 'fubar_british_banter',
   folders: 'fubar_folders_v1',
   activeCvIds: 'fubar_active_cv_ids',
   activeWritingIds: 'fubar_active_writing_ids',
@@ -122,12 +123,16 @@ export function loadSettings(): AppSettings {
     activeWritingFileIds = [];
   }
 
+  const banterRaw = safeGetLocal(STORAGE_KEYS.britishBanter);
+  const includeBritishBanter = banterRaw === 'false' ? false : true;
+
   return {
     googleClientId: savedClientId || envClientId,
     geminiApiKey: savedGeminiKey || envGeminiKey,
     geminiModel,
     rootFolderName,
     spellingLocale,
+    includeBritishBanter,
     folders,
     activeCvFileIds,
     activeWritingFileIds,
@@ -153,6 +158,10 @@ export function saveRootFolderName(name: string): void {
 
 export function saveSpellingLocale(locale: SpellingLocale): void {
   safeSetLocal(STORAGE_KEYS.spellingLocale, locale);
+}
+
+export function saveIncludeBritishBanter(enabled: boolean): void {
+  safeSetLocal(STORAGE_KEYS.britishBanter, enabled ? 'true' : 'false');
 }
 
 export function saveWorkspaceFolders(folders: WorkspaceFolders | null): void {

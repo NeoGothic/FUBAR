@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Link2,
   Plus,
   ShieldCheck,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import {
   cvToPlainText,
   detectBannedCliches,
 } from '../utils/docFormatter';
+import { sanitizeHttpUrl } from '../utils/jobUrl';
 
 interface GeneratedOutputStepProps {
   output: TailoredOutput;
@@ -215,6 +217,48 @@ export function GeneratedOutputStep({
               </div>
             </div>
           </div>
+
+          {(sanitizeHttpUrl(exportedDocs.jobUrl) || exportedDocs.detailsDocLink) && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Link2 className="h-4 w-4 text-accent-700 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {exportedDocs.detailsDocName || 'Application Details'} saved in folder
+                  </p>
+                  {sanitizeHttpUrl(exportedDocs.jobUrl) && (
+                    <p className="truncate font-mono text-[11px] text-slate-500">
+                      {sanitizeHttpUrl(exportedDocs.jobUrl)}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold shrink-0">
+                {sanitizeHttpUrl(exportedDocs.jobUrl) && (
+                  <a
+                    href={sanitizeHttpUrl(exportedDocs.jobUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-accent-700 hover:underline whitespace-nowrap"
+                  >
+                    <span>Open Job Advert</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
+                {exportedDocs.detailsDocLink && (
+                  <a
+                    href={exportedDocs.detailsDocLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-950 hover:underline whitespace-nowrap"
+                  >
+                    <span>Application Details Doc</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

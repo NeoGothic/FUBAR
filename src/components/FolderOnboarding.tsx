@@ -11,6 +11,10 @@ import {
 import type { DriveFile, WorkspaceFolders } from '../types';
 import { formatFileSize } from '../utils/folderName';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
+import {
+  WritingVoicePromptCallout,
+  WritingVoicePromptModal,
+} from './WritingVoicePromptModal';
 
 interface FolderOnboardingProps {
   rootFolderName: string;
@@ -51,6 +55,7 @@ export function FolderOnboarding({
 }: FolderOnboardingProps) {
   const [folderNameInput, setFolderNameInput] = useState(rootFolderName || 'Job Applications');
   const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [voicePromptOpen, setVoicePromptOpen] = useState(false);
   const cvInputRef = useRef<HTMLInputElement | null>(null);
   const writingInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -353,6 +358,8 @@ export function FolderOnboarding({
                   })
                 )}
               </div>
+
+              <WritingVoicePromptCallout onOpenPrompt={() => setVoicePromptOpen(true)} />
             </section>
           </div>
 
@@ -385,6 +392,11 @@ export function FolderOnboarding({
           </div>
         </div>
       )}
+
+      <WritingVoicePromptModal
+        open={voicePromptOpen}
+        onClose={() => setVoicePromptOpen(false)}
+      />
     </main>
   );
 }

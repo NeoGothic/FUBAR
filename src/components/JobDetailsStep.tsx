@@ -1,6 +1,25 @@
-import { AlertCircle, ArrowRight, Folder, Loader2, ShieldAlert } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Folder,
+  Info,
+  Link2,
+  Loader2,
+  ShieldAlert,
+} from 'lucide-react';
 import type { JobInput, WorkspaceFolders } from '../types';
 import { buildApplicationFolderName } from '../utils/folderName';
+import { detectJobSourceFromUrl, sanitizeHttpUrl } from '../utils/jobUrl';
+import type { ProcessTrackerState } from '../utils/processProgress';
+import { AuditProgressTracker } from './AuditProgressTracker';
+
+export interface UrlFetchStatus {
+  kind: 'info' | 'success';
+  message: string;
+}
 
 interface JobDetailsStepProps {
   jobInput: JobInput;
@@ -9,8 +28,13 @@ interface JobDetailsStepProps {
   activeCvCount: number;
   activeWritingCount: number;
   isAuditing: boolean;
+  processTracker: ProcessTrackerState | null;
+  includeBritishBanter: boolean;
+  isFetchingUrl: boolean;
+  urlFetchStatus: UrlFetchStatus | null;
   isSandbox: boolean;
   onChangeJobInput: (next: JobInput) => void;
+  onFetchJobUrl: (url: string) => Promise<void>;
   onSubmitAudit: () => void;
   onLoadSampleJob?: () => void;
   onOpenVault: () => void;
@@ -23,8 +47,13 @@ export function JobDetailsStep({
   activeCvCount,
   activeWritingCount,
   isAuditing,
+  processTracker,
+  includeBritishBanter,
+  isFetchingUrl,
+  urlFetchStatus,
   isSandbox,
   onChangeJobInput,
+  onFetchJobUrl,
   onSubmitAudit,
   onLoadSampleJob,
   onOpenVault,
@@ -34,6 +63,17 @@ export function JobDetailsStep({
     jobInput.date,
     jobInput.jobSource
   );
+  const validJobUrl = sanitizeHttpUrl(jobInput.jobUrl ?? '');
+
+  const handleJobUrlChange = (nextUrl: string) => {
+    const trimmedSource = jobInput.jobSource.trim();
+    const detectedSource = !trimmedSource ? detectJobSourceFromUrl(nextUrl) : null;
+    onChangeJobInput({
+      ...jobInput,
+      jobUrl: nextUrl,
+      ...(detectedSource ? { jobSource: detectedSource } : {}),
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +95,7 @@ export function JobDetailsStep({
           </p>
         </div>
 
-        {isSandbox && onLoadSampleJob && (
+        {isSandbox && onLoadSampleJob && !isAuditing && (
           <button
             type="button"
             onClick={onLoadSampleJob}
@@ -66,29 +106,36 @@ export function JobDetailsStep({
         )}
       </div>
 
-      {activeCvCount === 0 && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"
-        >
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-            <p>
-              No active master CV is selected in <strong>Current CV</strong>. Upload or enable at
-              least one CV file before running a fact-checked audit.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenVault}
-            className="rounded-md border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
-          >
-            Manage CV Files
-          </button>
-        </div>
-      )}
+      {isAuditing && processTracker?.mode === 'audit' ? (
+        <AuditProgressTracker
+          tracker={processTracker}
+          includeBritishBanter={includeBritishBanter}
+        />
+      ) : (
+        <>
+          {activeCvCount === 0 && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"
+            >
+              <div className="flex items-start gap-3">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <p>
+                  No active master CV is selected in <strong>Current CV</strong>. Upload or enable
+                  at least one CV file before running a fact-checked audit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenVault}
+                className="rounded-md border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+              >
+                Manage CV Files
+              </button>
+            </div>
+          )}
 
-      <form
+          <form
         onSubmit={handleSubmit}
         noValidate
         className="rounded-lg border border-slate-200 bg-white p-6 space-y-6"
@@ -176,6 +223,98 @@ export function JobDetailsStep({
           </div>
         </div>
 
+        {/* Job Posting URL Input + Auto-detect Job Source + Fetch Details + Open Link */}
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="job-url-input" className="block text-xs font-semibold text-slate-800">
+              Job Posting URL{' '}
+              <span className="font-normal text-slate-500">(Optional)</span>
+            </label>
+            <span className="text-[11px] text-slate-500">
+              Auto-detects Job Source &amp; saves a reference link in your Drive folder
+            </span>
+          </div>
+
+          <div className="mt-1.5 flex flex-col gap-2 sm:flex-row sm:items-stretch">
+            <div className="relative flex-1 min-w-0">
+              <Link2
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="job-url-input"
+                type="url"
+                value={jobInput.jobUrl ?? ''}
+                onChange={(e) => handleJobUrlChange(e.target.value)}
+                placeholder="https://www.indeed.co.uk/viewjob?jk=..."
+                className="w-full rounded-md border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-700/20"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!validJobUrl || isFetchingUrl}
+                onClick={() => {
+                  if (validJobUrl) void onFetchJobUrl(validJobUrl);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isFetchingUrl ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Fetching...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Fetch Details</span>
+                  </>
+                )}
+              </button>
+
+              {validJobUrl && (
+                <a
+                  href={validJobUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open original job posting link"
+                  title="Open original job posting in a new tab"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md border border-accent-200 bg-accent-50/70 px-3.5 py-2.5 text-xs font-semibold text-accent-700 hover:bg-accent-100/70 whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Open Link</span>
+                </a>
+              )}
+            </div>
+          </div>
+
+          {urlFetchStatus && (
+            <div
+              role="status"
+              data-testid="job-url-fetch-status"
+              className={`mt-2.5 flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-xs leading-relaxed ${
+                urlFetchStatus.kind === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-amber-200 bg-amber-50/80 text-amber-950'
+              }`}
+            >
+              {urlFetchStatus.kind === 'success' ? (
+                <CheckCircle2
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Info
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{urlFetchStatus.message}</span>
+            </div>
+          )}
+        </div>
+
         {/* Live Google Drive Folder Name Preview */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -193,7 +332,9 @@ export function JobDetailsStep({
             </div>
           </div>
           <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-            Exports editable Google Docs for CV &amp; Cover Letter
+            {validJobUrl
+              ? 'Exports CV, Cover Letter & Application Details link'
+              : 'Exports editable Google Docs for CV & Cover Letter'}
           </span>
         </div>
 
@@ -245,20 +386,13 @@ export function JobDetailsStep({
             disabled={isAuditing || activeCvCount === 0}
             className="inline-flex items-center gap-2 rounded-md bg-accent-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-700 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            {isAuditing ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>Auditing CV &amp; Timeline...</span>
-              </>
-            ) : (
-              <>
-                <span>Run Fact &amp; Gap Audit</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </>
-            )}
+            <span>Audit CV &amp; Timeline</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </form>
+        </>
+      )}
     </section>
   );
 }
