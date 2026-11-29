@@ -95,6 +95,7 @@ import { GeneratedOutputStep } from './components/GeneratedOutputStep';
 import { DriveVaultView } from './components/DriveVaultView';
 import { CareerNotesView } from './components/CareerNotesView';
 import { SettingsModal } from './components/SettingsModal';
+import { WhatIsFubarModal } from './components/WhatIsFubarModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
 type Stage = 'wizard' | 'folder_onboarding' | 'workspace';
@@ -179,6 +180,7 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [whatIsFubarOpen, setWhatIsFubarOpen] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmation | null>(null);
   const [isConfirmBusy, setIsConfirmBusy] = useState(false);
 
@@ -1296,6 +1298,7 @@ export default function App() {
           setActiveView(view);
           setErrorBanner(null);
         }}
+        onOpenWhatIsFubar={() => setWhatIsFubarOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         showWorkspaceNav={stage === 'workspace'}
         connectionStatus={connectionStatus}
@@ -1589,6 +1592,12 @@ export default function App() {
         onRequestSaveNotes={handleRequestSaveCareerNotes}
         onRecheckPermissions={() => runStartupAccessCheck(undefined, accessToken)}
         onSignOut={handleSignOut}
+      />
+
+      {/* Plain-English Guide Modal ("What is F.U.B.A.R.?") */}
+      <WhatIsFubarModal
+        open={whatIsFubarOpen}
+        onClose={() => setWhatIsFubarOpen(false)}
       />
 
       {/* Explicit Confirmation Dialog for Mutating Drive Operations */}

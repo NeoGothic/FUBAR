@@ -7,14 +7,14 @@ export function BrandLogo({ variant = 'compact' }: BrandLogoProps) {
   const isHero = variant === 'hero';
 
   return (
-    <div className={`inline-flex items-center ${isHero ? 'gap-4' : 'gap-3'} min-w-0 text-left`}>
+    <div className={`inline-flex items-center ${isHero ? 'gap-4' : 'gap-2 sm:gap-3'} min-w-0 text-left`}>
       {/* Crisp custom inline SVG shield + document + checkmark emblem */}
       <svg
         viewBox="0 0 40 40"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
-        className={isHero ? 'h-12 w-12 shrink-0' : 'h-9 w-9 shrink-0'}
+        className={isHero ? 'h-12 w-12 shrink-0' : 'h-8 w-8 sm:h-9 sm:w-9 shrink-0'}
       >
         <path
           d="M20 2.5L35 8.2V19.6C35 28.5 28.6 34.7 20 37.5C11.4 34.7 5 28.5 5 19.6V8.2L20 2.5Z"
@@ -59,7 +59,7 @@ export function BrandLogo({ variant = 'compact' }: BrandLogoProps) {
       <div className="flex flex-col min-w-0 leading-none">
         <span
           className={`font-bold tracking-tight text-slate-950 whitespace-nowrap ${
-            isHero ? 'text-2xl sm:text-3xl' : 'text-base sm:text-xl'
+            isHero ? 'text-2xl sm:text-3xl' : 'text-sm sm:text-xl'
           }`}
         >
           F.U.B.A.R
@@ -68,7 +68,7 @@ export function BrandLogo({ variant = 'compact' }: BrandLogoProps) {
           className={`mt-1 font-medium tracking-[0.015em] text-slate-600 ${
             isHero
               ? 'text-xs sm:text-sm leading-snug'
-              : 'text-[10px] sm:text-[11px] leading-tight sm:whitespace-nowrap'
+              : 'hidden sm:block text-[11px] leading-tight whitespace-nowrap'
           }`}
         >
           Formatted Uniquely to Beat Automated Recruiters
