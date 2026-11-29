@@ -19,6 +19,7 @@ import type {
   WorkspaceFolders,
 } from './types';
 import {
+  getDefaultGoogleClientId,
   loadApplicationHistory,
   loadSettings,
   saveActiveCvFileIds,
@@ -342,10 +343,7 @@ export default function App() {
       driveAuthState: 'passed',
       driveAuthDetail: 'Preview account connected (sample virtual Drive)',
       driveUser: SANDBOX_USER,
-      grantedScopes: [
-        'https://www.googleapis.com/auth/drive.file',
-        'https://www.googleapis.com/auth/drive.readonly',
-      ],
+      grantedScopes: ['https://www.googleapis.com/auth/drive.file'],
       hasRequiredScopes: true,
       geminiState: 'passed',
       geminiDetail: `Local Preview tailoring engine ready (${activeModel})`,
@@ -384,19 +382,15 @@ export default function App() {
       setErrorBanner(null);
 
       const current = { ...settingsRef.current, ...overrideSettings };
-      const clientId = current.googleClientId.trim();
+      const clientId = current.googleClientId.trim() || getDefaultGoogleClientId();
       const geminiKey = current.geminiApiKey.trim();
       const targetModel = normalizeModelId(current.geminiModel) || DEFAULT_GEMINI_MODEL;
 
       const nextStatus: ConnectionStatus = {
-        oauthClientIdState: clientId ? 'passed' : 'action_required',
-        oauthClientIdDetail: clientId
-          ? `Configured (${clientId.slice(0, 18)}...)`
-          : 'Not set. Enter your Google OAuth 2.0 Web Client ID below or set VITE_GOOGLE_CLIENT_ID.',
-        driveAuthState: clientId ? 'checking' : 'action_required',
-        driveAuthDetail: clientId
-          ? 'Checking existing Google Drive authorisation...'
-          : 'Sign in with Google after entering a Client ID.',
+        oauthClientIdState: 'passed',
+        oauthClientIdDetail: `Ready (${clientId.slice(0, 18)}...)`,
+        driveAuthState: 'checking',
+        driveAuthDetail: 'Checking existing Google Drive authorisation...',
         driveUser: null,
         grantedScopes: [],
         hasRequiredScopes: false,
@@ -413,9 +407,6 @@ export default function App() {
 
       // Run Drive silent check and Gemini verification concurrently
       const drivePromise = (async () => {
-        if (!clientId) {
-          return { token: null as string | null, valid: false, validation: null };
-        }
         if (existingToken) {
           const validation = await validateDriveToken(existingToken);
           if (validation.valid && validation.hasRequiredScopes) {
@@ -451,14 +442,14 @@ export default function App() {
         nextStatus.hasRequiredScopes = driveRes.validation.hasRequiredScopes;
         if (driveRes.valid) {
           nextStatus.driveAuthState = 'passed';
-          nextStatus.driveAuthDetail = `Signed in as ${driveRes.validation.user?.emailAddress} with drive.file and drive.readonly.`;
+          nextStatus.driveAuthDetail = `Signed in as ${driveRes.validation.user?.emailAddress} with drive.file.`;
         } else {
           nextStatus.driveAuthState = 'action_required';
           nextStatus.driveAuthDetail =
             driveRes.validation.error ||
-            'Please grant both drive.file and drive.readonly permissions.';
+            'Please grant Google Drive (drive.file) permission.';
         }
-      } else if (clientId) {
+      } else {
         nextStatus.driveAuthState = 'action_required';
         nextStatus.driveAuthDetail =
           'No active session found. Click "Sign in with Google" to grant Drive access.';
@@ -535,19 +526,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [stage, activeView, workflowStep]);
 
-  const handleSaveClientId = (clientId: string) => {
-    saveGoogleClientId(clientId);
-    setSettings((prev) => ({ ...prev, googleClientId: clientId }));
-    setConnectionStatus((prev) => ({
-      ...prev,
-      oauthClientIdState: clientId ? 'passed' : 'action_required',
-      oauthClientIdDetail: clientId
-        ? `Configured (${clientId.slice(0, 18)}...)`
-        : 'Not set.',
-    }));
-  };
-
-  const handleSignInGoogle = async (clientId: string) => {
+  const handleSignInGoogle = async (clientIdOverride?: string) => {
+    const clientId =
+      (clientIdOverride ?? settingsRef.current.googleClientId).trim() ||
+      getDefaultGoogleClientId();
     setIsSigningInGoogle(true);
     setErrorBanner(null);
     try {
@@ -561,7 +543,7 @@ export default function App() {
       }
       if (!validation.hasRequiredScopes) {
         throw new Error(
-          'Please check both Google Drive permission boxes (drive.file and drive.readonly) on the Google consent screen.'
+          'Please allow Google Drive access (drive.file) on the Google sign-in screen so F.U.B.A.R. can create and manage your Job Applications folder.'
         );
       }
 
@@ -1239,6 +1221,7 @@ export default function App() {
     includeBritishBanter: boolean;
   }) => {
     const effectiveModel = normalizeModelId(payload.geminiModel) || DEFAULT_GEMINI_MODEL;
+    const effectiveClientId = payload.googleClientId.trim() || getDefaultGoogleClientId();
 
     saveGoogleClientId(payload.googleClientId);
     saveGeminiApiKey(payload.geminiApiKey);
@@ -1248,7 +1231,7 @@ export default function App() {
 
     setSettings((prev) => ({
       ...prev,
-      googleClientId: payload.googleClientId,
+      googleClientId: effectiveClientId,
       geminiApiKey: payload.geminiApiKey,
       geminiModel: effectiveModel,
       spellingLocale: payload.spellingLocale,
@@ -1267,7 +1250,7 @@ export default function App() {
 
     await runStartupAccessCheck(
       {
-        googleClientId: payload.googleClientId,
+        googleClientId: effectiveClientId,
         geminiApiKey: payload.geminiApiKey,
         geminiModel: effectiveModel,
         spellingLocale: payload.spellingLocale,
@@ -1378,15 +1361,13 @@ export default function App() {
       {stage === 'wizard' && (
         <ConnectionWizard
           connectionStatus={connectionStatus}
-          initialClientId={settings.googleClientId}
           initialGeminiKey={settings.geminiApiKey}
           selectedGeminiModel={settings.geminiModel}
           isCheckingStartup={isCheckingStartup}
           isSigningInGoogle={isSigningInGoogle}
           isTestingGemini={isTestingGemini}
           errorBanner={errorBanner}
-          onSaveClientId={handleSaveClientId}
-          onSignInGoogle={handleSignInGoogle}
+          onSignInGoogle={() => handleSignInGoogle()}
           onSaveAndVerifyGemini={handleSaveAndVerifyGemini}
           onSelectGeminiModel={handleSelectGeminiModel}
           onRecheckAll={() => runStartupAccessCheck(undefined, accessToken)}

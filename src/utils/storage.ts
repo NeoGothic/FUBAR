@@ -56,8 +56,18 @@ function safeSetLocal(key: string, value: string): void {
   }
 }
 
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  '85929324619-7v0ft65m0klvgt4prgv9sdiu5mrstg32.apps.googleusercontent.com';
+
+export function getDefaultGoogleClientId(): string {
+  return (
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
+    DEFAULT_GOOGLE_CLIENT_ID
+  );
+}
+
 export function getEnvGoogleClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
+  return getDefaultGoogleClientId();
 }
 
 export function getEnvGeminiApiKey(): string {
@@ -139,8 +149,21 @@ export function loadSettings(): AppSettings {
   };
 }
 
+export function hasCustomGoogleClientId(): boolean {
+  const saved = safeGetLocal(
+    STORAGE_KEYS.googleClientId,
+    LEGACY_STORAGE_KEYS.googleClientId
+  ).trim();
+  return Boolean(saved && saved !== getDefaultGoogleClientId());
+}
+
 export function saveGoogleClientId(clientId: string): void {
-  safeSetLocal(STORAGE_KEYS.googleClientId, clientId.trim());
+  const trimmed = clientId.trim();
+  if (!trimmed || trimmed === getDefaultGoogleClientId()) {
+    safeSetLocal(STORAGE_KEYS.googleClientId, '');
+    return;
+  }
+  safeSetLocal(STORAGE_KEYS.googleClientId, trimmed);
 }
 
 export function saveGeminiApiKey(apiKey: string): void {

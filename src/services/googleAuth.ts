@@ -7,10 +7,35 @@ import {
 
 export const REQUIRED_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/drive.readonly',
 ] as const;
 
 export const REQUIRED_SCOPES_STRING = REQUIRED_DRIVE_SCOPES.join(' ');
+
+const GOOGLE_SESSION_HINT_KEY = 'fubar_has_google_session';
+
+function markGoogleSessionHint(): void {
+  try {
+    localStorage.setItem(GOOGLE_SESSION_HINT_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearGoogleSessionHint(): void {
+  try {
+    localStorage.removeItem(GOOGLE_SESSION_HINT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function hasGoogleSessionHint(): boolean {
+  try {
+    return localStorage.getItem(GOOGLE_SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface GoogleTokenResponse {
   access_token?: string;
@@ -122,10 +147,7 @@ export async function validateDriveToken(
     const hasDriveFile =
       grantedScopes.includes('https://www.googleapis.com/auth/drive.file') ||
       grantedScopes.includes('https://www.googleapis.com/auth/drive');
-    const hasDriveReadonly =
-      grantedScopes.includes('https://www.googleapis.com/auth/drive.readonly') ||
-      grantedScopes.includes('https://www.googleapis.com/auth/drive');
-    const hasRequiredScopes = hasDriveFile && hasDriveReadonly;
+    const hasRequiredScopes = hasDriveFile;
 
     const user: GoogleUserInfo = {
       emailAddress: aboutJson.user?.emailAddress || 'Connected Google Account',
@@ -140,7 +162,7 @@ export async function validateDriveToken(
       hasRequiredScopes,
       error: hasRequiredScopes
         ? undefined
-        : 'Missing required Google Drive permissions (drive.file and drive.readonly).',
+        : 'Missing required Google Drive permission (drive.file).',
     };
   } catch (err) {
     return {
@@ -204,6 +226,7 @@ export async function requestGoogleAccessToken(
 
         const expiresIn = Number(response.expires_in) || 3500;
         cacheSessionAccessToken(response.access_token, expiresIn);
+        markGoogleSessionHint();
         resolve({
           accessToken: response.access_token,
           scope: response.scope || REQUIRED_SCOPES_STRING,
@@ -238,7 +261,8 @@ export async function requestGoogleAccessToken(
 /**
  * Attempts automatic silent startup token validation:
  * 1. Validates any cached session token first.
- * 2. Otherwise attempts GIS silent acquisition (`prompt: ''`).
+ * 2. If the user previously signed in on this browser, attempts GIS silent acquisition (`prompt: ''`).
+ *    First-time visitors are not interrupted by an unsolicited OAuth popup on page load.
  */
 export async function attemptSilentGoogleAuth(
   clientId: string
@@ -250,6 +274,10 @@ export async function attemptSilentGoogleAuth(
       return { accessToken: cached, validation };
     }
     clearCachedSessionAccessToken();
+  }
+
+  if (!hasGoogleSessionHint()) {
+    return null;
   }
 
   try {
@@ -266,6 +294,7 @@ export async function attemptSilentGoogleAuth(
 
 export function signOutGoogle(accessToken: string | null): void {
   clearCachedSessionAccessToken();
+  clearGoogleSessionHint();
   if (accessToken && window.google?.accounts?.oauth2?.revoke) {
     try {
       window.google.accounts.oauth2.revoke(accessToken);

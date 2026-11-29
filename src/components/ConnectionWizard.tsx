@@ -2,9 +2,6 @@ import { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -17,18 +14,17 @@ import {
   normalizeModelId,
 } from '../utils/geminiModels';
 import { BrandLogo } from './BrandLogo';
+import { GeminiApiKeyGuideCallout, GeminiApiKeyGuideModal } from './GeminiApiKeyGuideModal';
 
 interface ConnectionWizardProps {
   connectionStatus: ConnectionStatus;
-  initialClientId: string;
   initialGeminiKey: string;
   selectedGeminiModel: string;
   isCheckingStartup: boolean;
   isSigningInGoogle: boolean;
   isTestingGemini: boolean;
   errorBanner: string | null;
-  onSaveClientId: (clientId: string) => void;
-  onSignInGoogle: (clientId: string) => Promise<void>;
+  onSignInGoogle: () => Promise<void>;
   onSaveAndVerifyGemini: (apiKey: string) => Promise<void>;
   onSelectGeminiModel: (modelId: string) => void;
   onRecheckAll: () => Promise<void>;
@@ -98,14 +94,12 @@ function StatusRow({
 
 export function ConnectionWizard({
   connectionStatus,
-  initialClientId,
   initialGeminiKey,
   selectedGeminiModel,
   isCheckingStartup,
   isSigningInGoogle,
   isTestingGemini,
   errorBanner,
-  onSaveClientId,
   onSignInGoogle,
   onSaveAndVerifyGemini,
   onSelectGeminiModel,
@@ -113,12 +107,10 @@ export function ConnectionWizard({
   onContinueToFolders,
   onStartSandboxPreview,
 }: ConnectionWizardProps) {
-  const [clientIdInput, setClientIdInput] = useState(initialClientId);
   const [geminiKeyInput, setGeminiKeyInput] = useState(initialGeminiKey);
-  const [showGcpGuide, setShowGcpGuide] = useState(false);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
-  const [clientIdError, setClientIdError] = useState<string | null>(null);
   const [geminiInputError, setGeminiInputError] = useState<string | null>(null);
+  const [geminiGuideOpen, setGeminiGuideOpen] = useState(false);
   const [isCustomModelMode, setIsCustomModelMode] = useState(false);
   const [customModelDraft, setCustomModelDraft] = useState('');
 
@@ -128,22 +120,13 @@ export function ConnectionWizard({
     activeModel
   );
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-site.github.io';
-
   const driveReady =
     connectionStatus.driveAuthState === 'passed' && connectionStatus.hasRequiredScopes;
   const geminiReady = connectionStatus.geminiState === 'passed';
   const bothReady = driveReady && geminiReady;
 
   const handleGoogleConnect = async () => {
-    const trimmed = clientIdInput.trim();
-    if (!trimmed) {
-      setClientIdError('Paste your Google OAuth 2.0 Web Client ID before signing in.');
-      return;
-    }
-    setClientIdError(null);
-    onSaveClientId(trimmed);
-    await onSignInGoogle(trimmed);
+    await onSignInGoogle();
   };
 
   const handleGeminiVerify = async (e: React.FormEvent) => {
@@ -215,18 +198,13 @@ export function ConnectionWizard({
 
         <div className="divide-y divide-slate-100">
           <StatusRow
-            label="1. Google OAuth Client ID"
-            state={connectionStatus.oauthClientIdState}
-            detail={connectionStatus.oauthClientIdDetail}
-          />
-          <StatusRow
-            label="2. Google Drive Sign-In & Required Scopes (drive.file + drive.readonly)"
+            label="1. Google Drive Sign-In (drive.file)"
             state={connectionStatus.driveAuthState}
             detail={connectionStatus.driveAuthDetail}
           />
           <div>
             <StatusRow
-              label={`3. Google Gemini API Key (${activeModel})`}
+              label={`2. Google Gemini API Key (${activeModel})`}
               state={connectionStatus.geminiState}
               detail={connectionStatus.geminiDetail}
             />
@@ -319,7 +297,7 @@ export function ConnectionWizard({
             </div>
           </div>
           <StatusRow
-            label="4. Google Drive Workspace Folders"
+            label="3. Google Drive Workspace Folders"
             state={connectionStatus.foldersState}
             detail={connectionStatus.foldersDetail}
           />
@@ -362,45 +340,32 @@ export function ConnectionWizard({
               </span>
             </div>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Uses Google Identity Services directly in your browser with{' '}
-              <span className="font-mono text-xs text-slate-800">drive.file</span> and{' '}
-              <span className="font-mono text-xs text-slate-800">drive.readonly</span> scopes. Works
-              with any free personal Gmail or Google account.
+              Sign in with any free personal Gmail or Google account. F.U.B.A.R. connects directly
+              from your browser using the privacy-focused{' '}
+              <span className="font-mono text-xs text-slate-800">drive.file</span> permission only.
             </p>
 
-            <div className="mt-5">
-              <label
-                htmlFor="google-client-id-input"
-                className="block text-xs font-semibold text-slate-800"
-              >
-                Google OAuth 2.0 Web Client ID
-              </label>
-              <input
-                id="google-client-id-input"
-                type="text"
-                value={clientIdInput}
-                onChange={(e) => {
-                  setClientIdInput(e.target.value);
-                  setClientIdError(null);
-                }}
-                placeholder="1234567890-xxxxxxxx.apps.googleusercontent.com"
-                className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-700/20"
-              />
-              {clientIdError && (
-                <p className="mt-1.5 text-xs font-medium text-red-700">{clientIdError}</p>
-              )}
-              <p className="mt-1.5 text-xs text-slate-500">
-                Saved locally in your browser (<span className="font-mono">localStorage</span>) if
-                not supplied via <span className="font-mono">VITE_GOOGLE_CLIENT_ID</span>.
-              </p>
+            <div className="mt-5 rounded-md border border-slate-200 bg-slate-50/80 p-4 text-xs leading-relaxed text-slate-600 space-y-2">
+              <p className="font-semibold text-slate-900">What F.U.B.A.R. can and cannot access</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li>
+                  Creates your <span className="font-medium text-slate-800">Job Applications</span>{' '}
+                  workspace folder, uploads your CVs &amp; writing samples, and exports editable
+                  Google Docs.
+                </li>
+                <li>
+                  Cannot browse or read unrelated personal files in the rest of your Google Drive.
+                </li>
+              </ul>
             </div>
 
-            <div className="mt-5 flex flex-wrap items-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
+                data-testid="google-signin-button"
                 onClick={handleGoogleConnect}
                 disabled={isSigningInGoogle}
-                className="inline-flex items-center gap-3 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-3 rounded-md border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-900 shadow-xs hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-700 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <svg className="h-4 w-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
                   <path
@@ -428,78 +393,18 @@ export function ConnectionWizard({
                       : 'Sign in with Google'}
                 </span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const trimmed = clientIdInput.trim();
-                  if (!trimmed) {
-                    setClientIdError('Enter a Client ID to save.');
-                    return;
-                  }
-                  setClientIdError(null);
-                  onSaveClientId(trimmed);
-                }}
-                className="rounded-md px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
-              >
-                Save Client ID
-              </button>
             </div>
           </div>
 
-          {/* Collapsible Google Cloud Console Setup Guide */}
-          <div className="mt-6 border-t border-slate-200 pt-4">
-            <button
-              type="button"
-              onClick={() => setShowGcpGuide((prev) => !prev)}
-              aria-expanded={showGcpGuide}
-              className="flex w-full items-center justify-between text-left text-xs font-semibold text-accent-700 hover:text-accent-900"
-            >
-              <span>How to create a free Google OAuth 2.0 Web Client ID</span>
-              {showGcpGuide ? (
-                <ChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-            </button>
-
-            {showGcpGuide && (
-              <ol className="mt-3 list-decimal space-y-2 pl-4 text-xs leading-relaxed text-slate-600">
-                <li>
-                  Open{' '}
-                  <a
-                    href="https://console.cloud.google.com/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-accent-700 underline underline-offset-2"
-                  >
-                    Google Cloud Console
-                  </a>{' '}
-                  and create a free project (no billing card required).
-                </li>
-                <li>
-                  Go to <strong>APIs &amp; Services → Library</strong>, search for{' '}
-                  <strong>Google Drive API</strong>, and click <strong>Enable</strong>.
-                </li>
-                <li>
-                  Open <strong>Google Auth Platform → Audience</strong> (or OAuth consent screen),
-                  choose <strong>External</strong>, add your Gmail address as a{' '}
-                  <strong>Test User</strong>, and save.
-                </li>
-                <li>
-                  Go to <strong>Clients → Create Client → Web application</strong>. Under{' '}
-                  <strong>Authorised JavaScript origins</strong>, add:{' '}
-                  <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-900">
-                    {origin}
-                  </code>
-                </li>
-                <li>
-                  Copy the generated Client ID ending in{' '}
-                  <code className="font-mono text-[11px]">.apps.googleusercontent.com</code> and
-                  paste it above.
-                </li>
-              </ol>
-            )}
+          <div className="mt-6 border-t border-slate-200 pt-4 text-xs leading-relaxed text-slate-600">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <p>
+                <strong>Zero-setup OAuth included:</strong> You don&apos;t need a Google Cloud
+                account. Self-hosters can optionally supply a custom Client ID later under{' '}
+                <strong>Settings → Advanced Developer Settings</strong>.
+              </p>
+            </div>
           </div>
         </section>
 
@@ -582,14 +487,15 @@ export function ConnectionWizard({
                 <a
                   href="https://aistudio.google.com/apikey"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-700 hover:text-accent-900 underline underline-offset-2 whitespace-nowrap shrink-0"
                 >
-                  <span>Get a free key at aistudio.google.com</span>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Open Google AI Studio ↗</span>
                 </a>
               </div>
             </form>
+
+            <GeminiApiKeyGuideCallout onOpenGuide={() => setGeminiGuideOpen(true)} />
           </div>
 
           <div className="mt-6 border-t border-slate-200 pt-4 text-xs leading-relaxed text-slate-600">
@@ -605,11 +511,11 @@ export function ConnectionWizard({
         </section>
       </div>
 
-      {/* Explicit Local Preview Entry for Evaluating Workflow Before OAuth */}
+      {/* Explicit Local Preview Entry for Evaluating Workflow Before Connecting Accounts */}
       <div className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-100/70 px-6 py-4">
         <div>
           <p className="text-sm font-semibold text-slate-900">
-            Want to inspect the 3-step workflow before creating OAuth credentials?
+            Want to inspect the 3-step workflow before connecting your accounts?
           </p>
           <p className="mt-0.5 text-xs text-slate-600">
             Opens an isolated local preview with sample UK IT Manager files so you can test the
@@ -624,6 +530,11 @@ export function ConnectionWizard({
           Preview with Sample Data
         </button>
       </div>
+
+      <GeminiApiKeyGuideModal
+        open={geminiGuideOpen}
+        onClose={() => setGeminiGuideOpen(false)}
+      />
     </main>
   );
 }

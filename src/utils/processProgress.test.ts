@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import {
   BRITISH_BANTER_LINES,
   SERIOUS_STATUS_LINES,
+  STATUS_TICKER_INTERVAL_MS,
   computeProgressPercent,
   computeStageStatuses,
   formatElapsedTimer,
   getPipelineStages,
   shuffleStatusLines,
 } from './processProgress';
+
+test('STATUS_TICKER_INTERVAL_MS is 7500ms for comfortable reading', () => {
+  assert.equal(STATUS_TICKER_INTERVAL_MS, 7500);
+});
 
 test('getPipelineStages returns 5 audit stages and 5 generate stages with dynamic folder name', () => {
   const auditStages = getPipelineStages('audit');

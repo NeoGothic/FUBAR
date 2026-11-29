@@ -45,7 +45,7 @@ export function TopBar({
   );
 
   const shortScopes = isSandbox
-    ? 'drive.file · drive.readonly (Preview)'
+    ? 'drive.file (Preview)'
     : connectionStatus.grantedScopes
         .filter((s) => s.includes('drive'))
         .map((s) => s.replace('https://www.googleapis.com/auth/', ''))

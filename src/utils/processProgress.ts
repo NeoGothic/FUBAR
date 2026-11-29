@@ -14,6 +14,9 @@ export interface ProcessStageState extends ProcessStageDefinition {
   status: ProcessStepStatus;
 }
 
+export const STATUS_TICKER_INTERVAL_MS = 7500;
+export const STATUS_TICKER_FADE_MS = 500;
+
 export interface ProcessTrackerState {
   mode: ProcessMode;
   activeStageIndex: number;

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   CheckCircle2,
@@ -11,6 +10,8 @@ import {
 import {
   BRITISH_BANTER_LINES,
   SERIOUS_STATUS_LINES,
+  STATUS_TICKER_FADE_MS,
+  STATUS_TICKER_INTERVAL_MS,
   computeProgressPercent,
   computeStageStatuses,
   formatElapsedTimer,
@@ -24,14 +25,13 @@ interface AuditProgressTrackerProps {
   includeBritishBanter: boolean;
 }
 
-const TICKER_INTERVAL_MS = 2700;
-
 export function AuditProgressTracker({
   tracker,
   includeBritishBanter,
 }: AuditProgressTrackerProps) {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [tickerIndex, setTickerIndex] = useState(0);
+  const [isTickerFading, setIsTickerFading] = useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -55,14 +55,27 @@ export function AuditProgressTracker({
     return () => window.clearInterval(timer);
   }, [tracker.startedAt, tracker.stageStartedAt, tracker.isCompleted]);
 
-  // Rotate witty British status updates (or serious status lines) every 2.7s
+  // Rotate witty British status updates (or serious status lines) every 7.5s with a calm CSS fade
   useEffect(() => {
     setTickerIndex(0);
+    setIsTickerFading(false);
     if (tracker.isCompleted) return;
+
+    let fadeSwapTimeout: number | null = null;
     const interval = window.setInterval(() => {
-      setTickerIndex((prev) => (prev + 1) % statusLines.length);
-    }, TICKER_INTERVAL_MS);
-    return () => window.clearInterval(interval);
+      setIsTickerFading(true);
+      fadeSwapTimeout = window.setTimeout(() => {
+        setTickerIndex((prev) => (prev + 1) % statusLines.length);
+        setIsTickerFading(false);
+      }, STATUS_TICKER_FADE_MS);
+    }, STATUS_TICKER_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(interval);
+      if (fadeSwapTimeout !== null) {
+        window.clearTimeout(fadeSwapTimeout);
+      }
+    };
   }, [statusLines, tracker.isCompleted]);
 
   const stages = useMemo(
@@ -175,7 +188,7 @@ export function AuditProgressTracker({
           />
         </div>
 
-        {/* Lively Rotating Status Ticker */}
+        {/* Calm Rotating Status Ticker (7.5s interval + gentle CSS fade) */}
         <div
           data-testid="process-status-ticker"
           className={`flex items-center gap-2.5 rounded-md border px-3.5 py-2.5 text-xs ${
@@ -194,20 +207,13 @@ export function AuditProgressTracker({
             <Activity className="h-4 w-4 shrink-0 text-accent-700" aria-hidden="true" />
           )}
 
-          <div className="relative min-h-[1.25rem] flex-1 overflow-hidden">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.p
-                key={activeStatusLine}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.22, ease: 'easeOut' }}
-                className="font-medium leading-5"
-              >
-                {activeStatusLine}
-              </motion.p>
-            </AnimatePresence>
-          </div>
+          <p
+            className={`flex-1 font-medium leading-5 transition-opacity duration-500 ease-in-out ${
+              isTickerFading && !tracker.isCompleted ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
+            {activeStatusLine}
+          </p>
         </div>
       </div>
 
