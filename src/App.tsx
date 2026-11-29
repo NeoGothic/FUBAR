@@ -40,6 +40,11 @@ import {
 } from './utils/folderName';
 import { formatCareerNotesAppend } from './utils/docFormatter';
 import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './utils/geminiModels';
+import {
+  getCanonicalLegalPath,
+  resolveLegalPage,
+  type LegalPage,
+} from './utils/legalRoutes';
 import type { ProcessMode, ProcessTrackerState } from './utils/processProgress';
 import {
   BLOCKED_FETCH_MESSAGE,
@@ -96,6 +101,7 @@ import { DriveVaultView } from './components/DriveVaultView';
 import { CareerNotesView } from './components/CareerNotesView';
 import { SettingsModal } from './components/SettingsModal';
 import { WhatIsFubarModal } from './components/WhatIsFubarModal';
+import { LegalDocumentView } from './components/LegalDocumentView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
 type Stage = 'wizard' | 'folder_onboarding' | 'workspace';
@@ -133,6 +139,9 @@ export default function App() {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>('wizard');
   const [isSandbox, setIsSandbox] = useState(false);
+  const [legalPage, setLegalPage] = useState<LegalPage>(() =>
+    resolveLegalPage(window.location.pathname)
+  );
 
   const [activeView, setActiveView] = useState<MainView>('studio');
   const [workflowStep, setWorkflowStep] = useState<WorkflowStep>('job_details');
@@ -187,6 +196,7 @@ export default function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const stageTimersRef = useRef<number[]>([]);
+  const hasInitializedAppRef = useRef(false);
 
   const clearStageTimers = useCallback(() => {
     for (const id of stageTimersRef.current) {
@@ -513,15 +523,49 @@ export default function App() {
     [hydrateDriveFolderData]
   );
 
-  // Trigger startup check or ?autostart=1 preview on initial mount
+  // Sync /Privacy and /TOS routes with browser back/forward history
   useEffect(() => {
+    const onPopState = () => {
+      setLegalPage(resolveLegalPage(window.location.pathname));
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Keep page title aligned with current view
+  useEffect(() => {
+    if (legalPage === 'privacy') {
+      document.title = 'Privacy Policy — F.U.B.A.R.';
+    } else if (legalPage === 'tos') {
+      document.title = 'Terms of Service — F.U.B.A.R.';
+    } else {
+      document.title = 'F.U.B.A.R. — Formatted Uniquely to Beat Automated Recruiters';
+    }
+  }, [legalPage]);
+
+  const navigateToLegalPage = useCallback((target: LegalPage) => {
+    const nextPath = target ? getCanonicalLegalPath(target) : '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setLegalPage(target);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  // Trigger startup check or ?autostart=1 preview when on main app (never blocks direct /Privacy or /TOS visits)
+  useEffect(() => {
+    if (legalPage !== null) return;
+    if (hasInitializedAppRef.current) return;
+    hasInitializedAppRef.current = true;
+
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       enterSandboxPreview();
       return;
     }
     void runStartupAccessCheck();
-  }, [enterSandboxPreview, runStartupAccessCheck]);
+  }, [legalPage, enterSandboxPreview, runStartupAccessCheck]);
 
   // Reset viewport scroll to top on step/view/stage transitions so primary actions stay above the fold
   useEffect(() => {
@@ -1290,6 +1334,10 @@ export default function App() {
     setErrorBanner(null);
   };
 
+  if (legalPage !== null) {
+    return <LegalDocumentView page={legalPage} onNavigate={navigateToLegalPage} />;
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <TopBar
@@ -1545,21 +1593,56 @@ export default function App() {
 
       {/* Footer */}
       <footer className="mt-auto border-t border-slate-200 bg-white">
-        <div className="mx-auto flex w-full max-w-[1440px] flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:px-6 lg:px-8">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center sm:text-left">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col items-center justify-between gap-2.5 px-4 py-4 text-xs text-slate-500 md:flex-row sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center md:text-left">
             <span className="font-bold tracking-tight text-slate-900">F.U.B.A.R.</span>
             <span aria-hidden="true" className="text-slate-300">
               —
             </span>
             <span>Formatted Uniquely to Beat Automated Recruiters</span>
           </div>
-          <p className="text-center sm:text-right">
-            100% client-side · Direct Google Drive &amp; Gemini API (
-            <span className="font-mono text-slate-700">
-              {connectionStatus.activeGeminiModel || DEFAULT_GEMINI_MODEL}
+
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-center md:justify-end">
+            <span className="text-slate-500">
+              100% client-side · Direct Google Drive &amp; Gemini API (
+              <span className="font-mono text-slate-700">
+                {connectionStatus.activeGeminiModel || DEFAULT_GEMINI_MODEL}
+              </span>
+              )
             </span>
-            )
-          </p>
+            <span aria-hidden="true" className="hidden text-slate-300 sm:inline">
+              |
+            </span>
+            <nav aria-label="Legal" className="inline-flex items-center gap-3">
+              <a
+                href="/Privacy"
+                data-testid="footer-privacy-link"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateToLegalPage('privacy');
+                }}
+                className="text-slate-600 hover:text-accent-700 underline underline-offset-2 transition-colors whitespace-nowrap"
+              >
+                Privacy Policy
+              </a>
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              <a
+                href="/TOS"
+                data-testid="footer-tos-link"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigateToLegalPage('tos');
+                }}
+                className="text-slate-600 hover:text-accent-700 underline underline-offset-2 transition-colors whitespace-nowrap"
+              >
+                Terms of Service
+              </a>
+            </nav>
+          </div>
         </div>
       </footer>
 

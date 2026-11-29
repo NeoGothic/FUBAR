@@ -57,7 +57,7 @@ function safeSetLocal(key: string, value: string): void {
 }
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
-  '85929324619-7v0ft65m0klvgt4prgv9sdiu5mrstg32.apps.googleusercontent.com';
+  '197116676262-c36bkhj3tn67o1iu17bf12h1a1dpv4ai.apps.googleusercontent.com';
 
 export function getDefaultGoogleClientId(): string {
   return (
