@@ -69,6 +69,7 @@ import {
   manualRelinkWorkspaceFolders,
   readCareerNotesDoc,
   readDriveSourceDocument,
+  selectBestFubarRootFolder,
   setupWorkspaceFolders,
   updateCareerNotesDoc,
   uploadFileToFolder,
@@ -750,10 +751,10 @@ export default function App() {
 
     setIsScanningFolders(true);
     try {
-      const matches = await findFubarRootFolders(accessToken);
-      setScannedFubarFolders(matches);
+      const rawMatches = await findFubarRootFolders(accessToken);
 
-      if (matches.length === 0) {
+      if (rawMatches.length === 0) {
+        setScannedFubarFolders([]);
         const created = await setupWorkspaceFolders(accessToken);
         saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
         saveWorkspaceFolders(created);
@@ -763,27 +764,34 @@ export default function App() {
           foldersDetail: `Created and linked "${created.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
         }));
         await hydrateDriveFolderData(accessToken, created);
-        const msg = `No existing "${FUBAR_ROOT_FOLDER_NAME}" folder was found, so a fresh one was created and linked.`;
+        const msg = `No existing "${FUBAR_ROOT_FOLDER_NAME}" folder was found, so a fresh one was created, verified, and linked.`;
         setSuccessBanner(msg);
         return msg;
       }
 
-      if (matches.length === 1) {
-        const rebound = await setupWorkspaceFolders(accessToken, matches[0].id);
-        saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
-        saveWorkspaceFolders(rebound);
-        setConnectionStatus((prev) => ({
-          ...prev,
-          foldersState: 'passed',
-          foldersDetail: `Reconnected to "${rebound.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
-        }));
-        await hydrateDriveFolderData(accessToken, rebound);
-        const msg = `Found "${rebound.rootFolderName}" in Drive and rebound Current CV, Writing Examples, and Career Notes.`;
+      const { best, ranked } = await selectBestFubarRootFolder(accessToken, rawMatches);
+      setScannedFubarFolders(ranked);
+
+      const targetRoot = best ?? ranked[0];
+      const rebound = await setupWorkspaceFolders(accessToken, targetRoot.id);
+      saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
+      saveWorkspaceFolders(rebound);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        foldersState: 'passed',
+        foldersDetail: `Reconnected to "${rebound.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
+      }));
+      await hydrateDriveFolderData(accessToken, rebound);
+
+      if (ranked.length === 1) {
+        const msg = `Found "${rebound.rootFolderName}" in Drive, verified its marker, and rebound Current CV, Writing Examples, and Career Notes.`;
         setSuccessBanner(msg);
         return msg;
       }
 
-      return `Found ${matches.length} folders named "${FUBAR_ROOT_FOLDER_NAME}" in Google Drive. Pick the folder you want to link below.`;
+      const msg = `Found ${ranked.length} folders named "${FUBAR_ROOT_FOLDER_NAME}" and bound to the verified vault automatically. You can switch to another folder below if needed.`;
+      setSuccessBanner(msg);
+      return msg;
     } finally {
       setIsScanningFolders(false);
     }

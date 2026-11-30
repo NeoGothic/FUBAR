@@ -14,6 +14,7 @@ export interface DriveFile {
   modifiedTime?: string;
   webViewLink?: string;
   parents?: string[];
+  appProperties?: Record<string, string>;
   /** Used in Local Preview mode to hold deterministic content */
   localContent?: string;
 }

@@ -11,7 +11,7 @@ describe('googlePicker & drive.file access helpers', () => {
       ),
       '197116676262'
     );
-    assert.equal(extractGoogleAppIdFromClientId('  85929324619-abc123.apps.googleusercontent.com '), '85929324619');
+    assert.equal(extractGoogleAppIdFromClientId('  555123456789-abc123.apps.googleusercontent.com '), '555123456789');
     assert.equal(extractGoogleAppIdFromClientId('not-a-valid-client-id'), null);
     assert.equal(extractGoogleAppIdFromClientId(''), null);
     assert.equal(extractGoogleAppIdFromClientId(undefined), null);

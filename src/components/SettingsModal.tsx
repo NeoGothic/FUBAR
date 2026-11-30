@@ -480,9 +480,11 @@ export function SettingsModal({
                               <code className="font-mono text-slate-800">
                                 {FUBAR_ROOT_FOLDER_NAME}
                               </code>{' '}
-                              folder through Google Picker automatically grants F.U.B.A.R.{' '}
-                              <code className="font-mono text-slate-800">drive.file</code> access to
-                              that folder and its contents—even if you created it manually in Drive.
+                              folder through Google Picker grants F.U.B.A.R.{' '}
+                              <code className="font-mono text-slate-800">drive.file</code> access,
+                              discovers existing subfolders without creating duplicates, and stamps
+                              a hidden <code className="font-mono text-slate-800">.fubar-vault.json</code>{' '}
+                              marker so future sign-ins stay locked to the right vault.
                             </p>
                           </div>
                           <button

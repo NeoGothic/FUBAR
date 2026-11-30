@@ -16,6 +16,13 @@ import {
 import { sanitizeHttpUrl } from '../utils/jobUrl';
 import { extractDriveFolderId, FUBAR_ROOT_FOLDER_NAME } from '../utils/driveFolderId';
 import { arrayBufferToBase64, extractDocxText } from '../utils/fileParser';
+import {
+  buildVaultMarkerPayload,
+  filterUserDriveFiles,
+  FUBAR_VAULT_MARKER_FILENAME,
+  rankFolderCandidates,
+  type FubarFolderRole,
+} from '../utils/vaultSelection';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -23,7 +30,7 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 export const CAREER_NOTES_TITLE = 'Verified Career Notes';
-export { FUBAR_ROOT_FOLDER_NAME };
+export { FUBAR_ROOT_FOLDER_NAME, FUBAR_VAULT_MARKER_FILENAME, type FubarFolderRole };
 
 export class DriveFolderAccessError extends Error {
   readonly code = 'DRIVE_FILE_PERMISSION_REQUIRED' as const;
@@ -82,7 +89,7 @@ export async function getDriveFileMetadata(
       accessToken,
       `${DRIVE_API}/files/${encodeURIComponent(
         fileId
-      )}?fields=id,name,mimeType,trashed,webViewLink,parents`
+      )}?fields=id,name,mimeType,trashed,webViewLink,parents,modifiedTime,appProperties`
     );
     const data = (await res.json()) as DriveFile & { trashed?: boolean };
     if (data.trashed) return null;
@@ -105,7 +112,7 @@ export async function findFubarRootFolders(accessToken: string): Promise<DriveFi
   );
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=25&orderBy=modifiedTime desc`
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime,appProperties)&pageSize=25&orderBy=modifiedTime desc`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
   return data.files ?? [];
@@ -123,7 +130,7 @@ export async function listChildFolders(
   );
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=50&orderBy=modifiedTime desc`
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime,appProperties)&pageSize=50&orderBy=modifiedTime desc`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
   return data.files ?? [];
@@ -146,7 +153,7 @@ export async function findFolderByName(
   const q = encodeURIComponent(parts.join(' and '));
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=10&orderBy=modifiedTime desc`
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime,appProperties)&pageSize=10&orderBy=modifiedTime desc`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
   return data.files && data.files.length > 0 ? data.files[0] : null;
@@ -155,7 +162,8 @@ export async function findFolderByName(
 export async function createFolder(
   accessToken: string,
   name: string,
-  parentId?: string
+  parentId?: string,
+  appProperties?: Record<string, string>
 ): Promise<DriveFile> {
   const metadata: Record<string, unknown> = {
     name,
@@ -164,10 +172,13 @@ export async function createFolder(
   if (parentId) {
     metadata.parents = [parentId];
   }
+  if (appProperties) {
+    metadata.appProperties = appProperties;
+  }
 
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?fields=id,name,mimeType,webViewLink,modifiedTime`,
+    `${DRIVE_API}/files?fields=id,name,mimeType,webViewLink,modifiedTime,appProperties`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -185,6 +196,172 @@ export async function findOrCreateFolder(
   const existing = await findFolderByName(accessToken, name, parentId);
   if (existing) return existing;
   return createFolder(accessToken, name, parentId);
+}
+
+async function findVaultMarkerFile(
+  accessToken: string,
+  folderId: string
+): Promise<DriveFile | null> {
+  try {
+    const q = encodeURIComponent(
+      `'${escapeDriveQuery(folderId)}' in parents and name = '${escapeDriveQuery(
+        FUBAR_VAULT_MARKER_FILENAME
+      )}' and trashed = false`
+    );
+    const res = await driveFetch(
+      accessToken,
+      `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType)&pageSize=1`
+    );
+    const data = (await res.json()) as { files?: DriveFile[] };
+    return data.files && data.files.length > 0 ? data.files[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stamps a verified F.U.B.A.R. folder with both `appProperties.fubarRole`
+ * and a `.fubar-vault.json` confirmation marker file (creating the marker only
+ * if one is not already present) so subsequent sessions always recognise the
+ * canonical folder without creating duplicates.
+ */
+export async function ensureFolderVaultMarker(
+  accessToken: string,
+  folder: DriveFile,
+  role: FubarFolderRole
+): Promise<void> {
+  // 1. Tag folder metadata with appProperties.fubarRole if missing
+  if (folder.appProperties?.fubarRole !== role) {
+    try {
+      await driveFetch(
+        accessToken,
+        `${DRIVE_API}/files/${encodeURIComponent(folder.id)}?fields=id,appProperties`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            appProperties: {
+              ...(folder.appProperties ?? {}),
+              fubarRole: role,
+            },
+          }),
+        }
+      );
+    } catch {
+      // Fail-soft if Drive rejects metadata patch on a shared/restricted folder
+    }
+  }
+
+  // 2. Write .fubar-vault.json inside the folder if not already present
+  try {
+    const existingMarker = await findVaultMarkerFile(accessToken, folder.id);
+    if (existingMarker) return;
+
+    const boundary = `fubar_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const metadata = {
+      name: FUBAR_VAULT_MARKER_FILENAME,
+      mimeType: 'application/json',
+      parents: [folder.id],
+      appProperties: {
+        fubarMarker: 'true',
+        fubarRole: role,
+      },
+    };
+    const payload = JSON.stringify(buildVaultMarkerPayload(role), null, 2);
+
+    const multipartBody = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      JSON.stringify(metadata),
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      payload,
+      `--${boundary}--`,
+    ].join('\r\n');
+
+    await driveFetch(
+      accessToken,
+      `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id,name`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: multipartBody,
+      }
+    );
+  } catch {
+    // Fail-soft so marker write issues never block binding an accessible folder
+  }
+}
+
+async function countFolderEntriesForRanking(
+  accessToken: string,
+  folderId: string,
+  mode: 'root_children' | 'user_files'
+): Promise<number> {
+  try {
+    const parts = [
+      `'${escapeDriveQuery(folderId)}' in parents`,
+      'trashed = false',
+      `name != '${escapeDriveQuery(FUBAR_VAULT_MARKER_FILENAME)}'`,
+    ];
+    if (mode === 'user_files') {
+      parts.push(`mimeType != '${FOLDER_MIME}'`);
+    }
+    const q = encodeURIComponent(parts.join(' and '));
+    const res = await driveFetch(
+      accessToken,
+      `${DRIVE_API}/files?q=${q}&fields=files(id,name)&pageSize=100`
+    );
+    const data = (await res.json()) as { files?: DriveFile[] };
+    return filterUserDriveFiles(data.files ?? []).length;
+  } catch {
+    return 0;
+  }
+}
+
+async function rankMatchingDriveFolders(
+  accessToken: string,
+  candidates: DriveFile[],
+  role: FubarFolderRole,
+  countMode: 'root_children' | 'user_files'
+): Promise<DriveFile[]> {
+  if (candidates.length <= 1) return candidates;
+
+  const scored = await Promise.all(
+    candidates.map(async (folder) => {
+      const [marker, childCount] = await Promise.all([
+        findVaultMarkerFile(accessToken, folder.id),
+        countFolderEntriesForRanking(accessToken, folder.id, countMode),
+      ]);
+      return {
+        folder,
+        hasMarkerFile: Boolean(marker),
+        hasMatchingAppProperty: folder.appProperties?.fubarRole === role,
+        childCount,
+      };
+    })
+  );
+
+  return rankFolderCandidates(scored).map((entry) => entry.folder);
+}
+
+/**
+ * Ranks all discovered `FUBAR-Jobs` root folders so the verified folder containing
+ * `.fubar-vault.json` (or the most subfolders/files) is selected first.
+ */
+export async function selectBestFubarRootFolder(
+  accessToken: string,
+  candidates: DriveFile[]
+): Promise<{ best: DriveFile | null; ranked: DriveFile[] }> {
+  if (candidates.length === 0) {
+    return { best: null, ranked: [] };
+  }
+  const ranked = await rankMatchingDriveFolders(accessToken, candidates, 'root', 'root_children');
+  return { best: ranked[0] ?? null, ranked };
 }
 
 export async function findDocByName(
@@ -258,9 +435,11 @@ export interface SubfolderIdOverrides {
 }
 
 /**
- * Given a resolved root folder, queries its child folders in one call to bind
- * `Current CV`, `Writing Examples`, and `Career Notes` (creating any missing subfolder
- * only if it does not yet exist) plus `Verified Career Notes` inside `Career Notes`.
+ * Given a resolved root folder, queries all child folders in one call to bind
+ * `Current CV`, `Writing Examples`, and `Career Notes` without ever creating
+ * duplicates (ranking duplicates by `.fubar-vault.json` marker and file count),
+ * stamps `.fubar-vault.json` + `appProperties.fubarRole` on all verified folders,
+ * and ensures `Verified Career Notes` exists inside `Career Notes`.
  */
 export async function bindWorkspaceToRootFolder(
   accessToken: string,
@@ -271,11 +450,12 @@ export async function bindWorkspaceToRootFolder(
   }
 ): Promise<WorkspaceFolders> {
   const children = await listChildFolders(accessToken, rootFolder.id);
-  const findChild = (expectedName: string) =>
-    children.find((c) => c.name.trim().toLowerCase() === expectedName.toLowerCase()) ?? null;
+  const findMatchingChildren = (expectedName: string) =>
+    children.filter((c) => c.name.trim().toLowerCase() === expectedName.toLowerCase());
 
   const resolveSubfolder = async (
     expectedName: string,
+    role: Exclude<FubarFolderRole, 'root'>,
     manualId?: string,
     cachedId?: string
   ): Promise<DriveFile> => {
@@ -289,8 +469,14 @@ export async function bindWorkspaceToRootFolder(
       return manualMeta;
     }
 
-    const childMatch = findChild(expectedName);
-    if (childMatch) return childMatch;
+    const matches = findMatchingChildren(expectedName);
+    if (matches.length === 1) {
+      return matches[0];
+    }
+    if (matches.length > 1) {
+      const ranked = await rankMatchingDriveFolders(accessToken, matches, role, 'user_files');
+      return ranked[0];
+    }
 
     if (cachedId) {
       const cachedMeta = await getDriveFileMetadata(accessToken, cachedId);
@@ -299,25 +485,36 @@ export async function bindWorkspaceToRootFolder(
       }
     }
 
-    return createFolder(accessToken, expectedName, rootFolder.id);
+    return createFolder(accessToken, expectedName, rootFolder.id, { fubarRole: role });
   };
 
   const [cvFolder, writingFolder, notesFolder] = await Promise.all([
     resolveSubfolder(
       'Current CV',
+      'current_cv',
       options?.manualOverrides?.cvFolderId,
       options?.savedFolders?.cvFolderId
     ),
     resolveSubfolder(
       'Writing Examples',
+      'writing_examples',
       options?.manualOverrides?.writingFolderId,
       options?.savedFolders?.writingFolderId
     ),
     resolveSubfolder(
       'Career Notes',
+      'career_notes',
       options?.manualOverrides?.notesFolderId,
       options?.savedFolders?.notesFolderId
     ),
+  ]);
+
+  // Stamp root and all 3 subfolders with .fubar-vault.json + appProperties.fubarRole
+  await Promise.all([
+    ensureFolderVaultMarker(accessToken, rootFolder, 'root'),
+    ensureFolderVaultMarker(accessToken, cvFolder, 'current_cv'),
+    ensureFolderVaultMarker(accessToken, writingFolder, 'writing_examples'),
+    ensureFolderVaultMarker(accessToken, notesFolder, 'career_notes'),
   ]);
 
   let careerNotesDoc = options?.savedFolders?.careerNotesDocId
@@ -358,7 +555,7 @@ export async function bindWorkspaceToRootFolder(
 /**
  * Ensures the fixed `FUBAR-Jobs` root folder (or a specifically selected root folder ID),
  * `Current CV`, `Writing Examples`, `Career Notes`, and `Verified Career Notes` Google Doc
- * all exist without creating duplicates.
+ * all exist without creating duplicates, stamping every verified folder with `.fubar-vault.json`.
  */
 export async function setupWorkspaceFolders(
   accessToken: string,
@@ -373,7 +570,15 @@ export async function setupWorkspaceFolders(
   }
   if (!rootFolder) {
     const matches = await findFubarRootFolders(accessToken);
-    rootFolder = matches[0] ?? (await createFolder(accessToken, FUBAR_ROOT_FOLDER_NAME));
+    if (matches.length > 0) {
+      const { best } = await selectBestFubarRootFolder(accessToken, matches);
+      rootFolder = best;
+    }
+  }
+  if (!rootFolder) {
+    rootFolder = await createFolder(accessToken, FUBAR_ROOT_FOLDER_NAME, undefined, {
+      fubarRole: 'root',
+    });
   }
 
   return bindWorkspaceToRootFolder(accessToken, rootFolder);
@@ -381,17 +586,19 @@ export async function setupWorkspaceFolders(
 
 /**
  * Automatic Cross-Device / New-Browser Discovery on Sign-In:
- * 1. If a cached `rootFolderId` exists in localStorage, verifies it is still valid & non-trashed.
- * 2. Otherwise queries Drive for `name = 'FUBAR-Jobs' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`.
- * 3. If found, automatically binds `Current CV`, `Writing Examples`, and `Career Notes`
- *    (creating any missing subfolder only if one of the three doesn't exist yet).
- * 4. If no `FUBAR-Jobs` folder exists yet (brand-new user), returns `null` without creating anything prematurely.
+ * 1. Queries Drive for `name = 'FUBAR-Jobs' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`.
+ * 2. Ranks matching folders by `.fubar-vault.json` confirmation marker and child count.
+ * 3. If a cached `rootFolderId` exists and is still valid & non-trashed, keeps it; otherwise binds
+ *    immediately to the highest-ranked `FUBAR-Jobs` folder without creating any duplicates.
+ * 4. Stamps `.fubar-vault.json` on the root and all 3 subfolders (`Current CV`, `Writing Examples`, `Career Notes`).
+ * 5. If no `FUBAR-Jobs` folder exists yet (brand-new user), returns `null` without creating anything prematurely.
  */
 export async function detectExistingWorkspaceFolders(
   accessToken: string,
   savedFolders: WorkspaceFolders | null
 ): Promise<{ folders: WorkspaceFolders; matchingRoots: DriveFile[] } | null> {
-  const matchingRoots = await findFubarRootFolders(accessToken);
+  const rawMatches = await findFubarRootFolders(accessToken);
+  const { best, ranked: matchingRoots } = await selectBestFubarRootFolder(accessToken, rawMatches);
   let rootFolder: DriveFile | null = null;
 
   if (savedFolders?.rootFolderId) {
@@ -400,8 +607,8 @@ export async function detectExistingWorkspaceFolders(
       rootFolder = cachedMeta;
     }
   }
-  if (!rootFolder && matchingRoots.length > 0) {
-    rootFolder = matchingRoots[0];
+  if (!rootFolder && best) {
+    rootFolder = best;
   }
   if (!rootFolder) {
     return null;
@@ -422,7 +629,7 @@ async function fetchFolderMetadataStrict(
   const res = await fetch(
     `${DRIVE_API}/files/${encodeURIComponent(
       folderId
-    )}?fields=id,name,mimeType,trashed,webViewLink,parents`,
+    )}?fields=id,name,mimeType,trashed,webViewLink,parents,modifiedTime,appProperties`,
     {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -525,14 +732,16 @@ export async function listFolderFiles(
   folderId: string
 ): Promise<DriveFile[]> {
   const q = encodeURIComponent(
-    `'${escapeDriveQuery(folderId)}' in parents and trashed = false and mimeType != '${FOLDER_MIME}'`
+    `'${escapeDriveQuery(folderId)}' in parents and trashed = false and mimeType != '${FOLDER_MIME}' and name != '${escapeDriveQuery(
+      FUBAR_VAULT_MARKER_FILENAME
+    )}'`
   );
   const res = await driveFetch(
     accessToken,
     `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=100`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
-  return data.files ?? [];
+  return filterUserDriveFiles(data.files ?? []);
 }
 
 export async function listDriveFolders(
@@ -546,7 +755,7 @@ export async function listDriveFolders(
   const q = encodeURIComponent(parts.join(' and '));
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&orderBy=modifiedTime desc&pageSize=50`
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime,appProperties)&orderBy=modifiedTime desc&pageSize=50`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
   return data.files ?? [];

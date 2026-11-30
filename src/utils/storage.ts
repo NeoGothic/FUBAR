@@ -1,6 +1,13 @@
 import type { ApplicationRecord, AppSettings, SpellingLocale, WorkspaceFolders } from '../types';
 import { FUBAR_ROOT_FOLDER_NAME } from './driveFolderId';
 import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './geminiModels';
+import {
+  DEFAULT_GOOGLE_CLIENT_ID,
+  isLegacyGoogleClientId,
+  resolveMigratedGoogleClientId,
+} from './vaultSelection';
+
+export { DEFAULT_GOOGLE_CLIENT_ID };
 
 const STORAGE_KEYS = {
   googleClientId: 'fubar_google_client_id',
@@ -57,9 +64,6 @@ function safeSetLocal(key: string, value: string): void {
   }
 }
 
-export const DEFAULT_GOOGLE_CLIENT_ID =
-  '197116676262-c36bkhj3tn67o1iu17bf12h1a1dpv4ai.apps.googleusercontent.com';
-
 export function getDefaultGoogleClientId(): string {
   return (
     (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
@@ -75,14 +79,49 @@ export function getEnvGeminiApiKey(): string {
   return (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() ?? '';
 }
 
+/**
+ * Automatically migrates any retired `85929324619-...` Google OAuth Client ID
+ * persisted in localStorage from earlier sessions to the new default Client ID
+ * (`197116676262-...`) and clears any stale OAuth session token so returning
+ * browsers reconnect cleanly.
+ */
+function migrateStoredGoogleClientId(defaultClientId: string): {
+  clientId: string;
+  isCustom: boolean;
+} {
+  let rawCurrent = '';
+  let rawLegacy = '';
+  try {
+    rawCurrent = window.localStorage.getItem(STORAGE_KEYS.googleClientId) ?? '';
+    rawLegacy = window.localStorage.getItem(LEGACY_STORAGE_KEYS.googleClientId) ?? '';
+  } catch {
+    // Ignore storage access errors
+  }
+
+  const candidate = rawCurrent.trim() || rawLegacy.trim();
+  const resolved = resolveMigratedGoogleClientId(candidate, defaultClientId);
+
+  if (
+    resolved.migrated ||
+    isLegacyGoogleClientId(rawCurrent) ||
+    isLegacyGoogleClientId(rawLegacy)
+  ) {
+    safeSetLocal(STORAGE_KEYS.googleClientId, '');
+    safeSetLocal(LEGACY_STORAGE_KEYS.googleClientId, '');
+    clearCachedSessionAccessToken();
+  }
+
+  return {
+    clientId: resolved.clientId,
+    isCustom: resolved.isCustom,
+  };
+}
+
 export function loadSettings(): AppSettings {
   const envClientId = getEnvGoogleClientId();
   const envGeminiKey = getEnvGeminiApiKey();
 
-  const savedClientId = safeGetLocal(
-    STORAGE_KEYS.googleClientId,
-    LEGACY_STORAGE_KEYS.googleClientId
-  ).trim();
+  const { clientId: resolvedClientId } = migrateStoredGoogleClientId(envClientId);
   const savedGeminiKey = safeGetLocal(
     STORAGE_KEYS.geminiApiKey,
     LEGACY_STORAGE_KEYS.geminiApiKey
@@ -136,7 +175,7 @@ export function loadSettings(): AppSettings {
   const includeBritishBanter = banterRaw === 'false' ? false : true;
 
   return {
-    googleClientId: savedClientId || envClientId,
+    googleClientId: resolvedClientId,
     geminiApiKey: savedGeminiKey || envGeminiKey,
     geminiModel,
     rootFolderName,
@@ -149,17 +188,14 @@ export function loadSettings(): AppSettings {
 }
 
 export function hasCustomGoogleClientId(): boolean {
-  const saved = safeGetLocal(
-    STORAGE_KEYS.googleClientId,
-    LEGACY_STORAGE_KEYS.googleClientId
-  ).trim();
-  return Boolean(saved && saved !== getDefaultGoogleClientId());
+  return migrateStoredGoogleClientId(getDefaultGoogleClientId()).isCustom;
 }
 
 export function saveGoogleClientId(clientId: string): void {
   const trimmed = clientId.trim();
-  if (!trimmed || trimmed === getDefaultGoogleClientId()) {
+  if (!trimmed || trimmed === getDefaultGoogleClientId() || isLegacyGoogleClientId(trimmed)) {
     safeSetLocal(STORAGE_KEYS.googleClientId, '');
+    safeSetLocal(LEGACY_STORAGE_KEYS.googleClientId, '');
     return;
   }
   safeSetLocal(STORAGE_KEYS.googleClientId, trimmed);
