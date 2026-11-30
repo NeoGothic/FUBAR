@@ -19,6 +19,8 @@ const STORAGE_KEYS = {
   folders: 'fubar_folders_v1',
   activeCvIds: 'fubar_active_cv_ids',
   activeWritingIds: 'fubar_active_writing_ids',
+  pickedCvIds: 'fubar_picked_cv_file_ids',
+  pickedWritingIds: 'fubar_picked_writing_file_ids',
   history: 'fubar_application_history',
 } as const;
 
@@ -236,6 +238,26 @@ export function saveActiveCvFileIds(ids: string[]): void {
 
 export function saveActiveWritingFileIds(ids: string[]): void {
   safeSetLocal(STORAGE_KEYS.activeWritingIds, JSON.stringify(ids));
+}
+
+export function loadPickedFileIds(bucket: 'cv' | 'writing'): string[] {
+  const key = bucket === 'cv' ? STORAGE_KEYS.pickedCvIds : STORAGE_KEYS.pickedWritingIds;
+  try {
+    const raw = safeGetLocal(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePickedFileIds(bucket: 'cv' | 'writing', ids: string[]): void {
+  const key = bucket === 'cv' ? STORAGE_KEYS.pickedCvIds : STORAGE_KEYS.pickedWritingIds;
+  const unique = Array.from(new Set(ids.filter((id) => Boolean(id && id.trim()))));
+  safeSetLocal(key, unique.length > 0 ? JSON.stringify(unique) : '');
 }
 
 export function loadApplicationHistory(): ApplicationRecord[] {

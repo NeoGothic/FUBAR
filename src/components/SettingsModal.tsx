@@ -56,6 +56,8 @@ interface SettingsModalProps {
   isBusy: boolean;
   isScanningFolders: boolean;
   isOpeningPicker: boolean;
+  isPickingCv: boolean;
+  isPickingWriting: boolean;
   isRefreshingModels: boolean;
   onClose: () => void;
   onSaveCredentialsAndLocale: (payload: {
@@ -72,6 +74,7 @@ interface SettingsModalProps {
   onSelectFolderWithPicker: () => Promise<string | null>;
   onManualRelinkFolders: (payload: ManualRelinkPayload) => Promise<string>;
   onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
+  onPickFilesFromDrive: (bucket: 'cv' | 'writing') => Promise<string | null>;
   onToggleFile: (fileId: string, bucket: 'cv' | 'writing') => void;
   onRequestDeleteFile: (file: DriveFile, bucket: 'cv' | 'writing') => void;
   onRequestSaveNotes: (nextNotes: string) => void;
@@ -93,6 +96,8 @@ export function SettingsModal({
   isBusy,
   isScanningFolders,
   isOpeningPicker,
+  isPickingCv,
+  isPickingWriting,
   isRefreshingModels,
   onClose,
   onSaveCredentialsAndLocale,
@@ -103,6 +108,7 @@ export function SettingsModal({
   onSelectFolderWithPicker,
   onManualRelinkFolders,
   onUploadFile,
+  onPickFilesFromDrive,
   onToggleFile,
   onRequestDeleteFile,
   onRequestSaveNotes,
@@ -184,6 +190,18 @@ export function SettingsModal({
     }
     setLocalMsg(null);
     await onUploadFile(files, bucket);
+  };
+
+  const handleLaunchFilePicker = async (bucket: 'cv' | 'writing') => {
+    setLocalMsg(null);
+    try {
+      const msg = await onPickFilesFromDrive(bucket);
+      if (msg) setLocalMsg(msg);
+    } catch (err) {
+      setLocalMsg(
+        err instanceof Error ? err.message : 'Unable to pick files via Google Picker.'
+      );
+    }
   };
 
   const handleLaunchFolderPicker = async () => {
@@ -693,7 +711,7 @@ export function SettingsModal({
               {/* Current CV & Writing Examples File Management */}
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                 <div className="rounded-md border border-slate-200 p-4">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                     <h3 className="text-sm font-semibold text-slate-950">
                       Current CV ({cvFiles.length})
                     </h3>
@@ -708,19 +726,38 @@ export function SettingsModal({
                         e.target.value = '';
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => cvUploadRef.current?.click()}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Upload</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="settings-pick-cv-btn"
+                        onClick={() => void handleLaunchFilePicker('cv')}
+                        disabled={isBusy || isPickingCv}
+                        className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {isPickingCv ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>Pick from Drive</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cvUploadRef.current?.click()}
+                        disabled={isBusy || isPickingCv}
+                        className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Upload</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-2 divide-y divide-slate-100">
                     {cvFiles.length === 0 ? (
-                      <p className="py-4 text-xs text-slate-500">No files uploaded.</p>
+                      <p className="py-4 text-xs text-slate-500">
+                        No files visible yet. Upload a CV or click Pick from Drive to authorise
+                        existing Drive files.
+                      </p>
                     ) : (
                       cvFiles.map((file) => {
                         const active = settings.activeCvFileIds.includes(file.id);
@@ -762,7 +799,7 @@ export function SettingsModal({
                 </div>
 
                 <div className="rounded-md border border-slate-200 p-4">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                     <h3 className="text-sm font-semibold text-slate-950">
                       Writing Examples ({writingFiles.length})
                     </h3>
@@ -777,19 +814,38 @@ export function SettingsModal({
                         e.target.value = '';
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => writingUploadRef.current?.click()}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Upload</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="settings-pick-writing-btn"
+                        onClick={() => void handleLaunchFilePicker('writing')}
+                        disabled={isBusy || isPickingWriting}
+                        className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {isPickingWriting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>Pick from Drive</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => writingUploadRef.current?.click()}
+                        disabled={isBusy || isPickingWriting}
+                        className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Upload</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-2 divide-y divide-slate-100">
                     {writingFiles.length === 0 ? (
-                      <p className="py-4 text-xs text-slate-500">No writing samples uploaded.</p>
+                      <p className="py-4 text-xs text-slate-500">
+                        No writing samples visible yet. Upload a file or click Pick from Drive to
+                        authorise existing samples.
+                      </p>
                     ) : (
                       writingFiles.map((file) => {
                         const active = settings.activeWritingFileIds.includes(file.id);

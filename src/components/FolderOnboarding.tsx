@@ -26,10 +26,14 @@ interface FolderOnboardingProps {
   isSettingUpFolders: boolean;
   isUploadingCv: boolean;
   isUploadingWriting: boolean;
+  isPickingCv: boolean;
+  isPickingWriting: boolean;
   errorBanner: string | null;
   onInitializeFubarFolders: () => Promise<void>;
   onUploadCvFiles: (files: FileList) => Promise<void>;
   onUploadWritingFiles: (files: FileList) => Promise<void>;
+  onPickCvFromDrive: () => Promise<void>;
+  onPickWritingFromDrive: () => Promise<void>;
   onToggleCvFile: (id: string) => void;
   onToggleWritingFile: (id: string) => void;
   onFinishOnboarding: () => void;
@@ -44,10 +48,14 @@ export function FolderOnboarding({
   isSettingUpFolders,
   isUploadingCv,
   isUploadingWriting,
+  isPickingCv,
+  isPickingWriting,
   errorBanner,
   onInitializeFubarFolders,
   onUploadCvFiles,
   onUploadWritingFiles,
+  onPickCvFromDrive,
+  onPickWritingFromDrive,
   onToggleCvFile,
   onToggleWritingFile,
   onFinishOnboarding,
@@ -207,7 +215,7 @@ export function FolderOnboarding({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Current CV Upload Panel */}
             <section className="rounded-lg border border-slate-200 bg-white p-6">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-950">Current CV</h2>
                   <p className="text-xs text-slate-500">
@@ -225,25 +233,42 @@ export function FolderOnboarding({
                     e.target.value = '';
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => cvInputRef.current?.click()}
-                  disabled={isUploadingCv}
-                  className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {isUploadingCv ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>Upload CV</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="onboarding-pick-cv-btn"
+                    onClick={() => void onPickCvFromDrive()}
+                    disabled={isUploadingCv || isPickingCv}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isPickingCv ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>Pick from Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cvInputRef.current?.click()}
+                    disabled={isUploadingCv || isPickingCv}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isUploadingCv ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>Upload CV</span>
+                  </button>
+                </div>
               </div>
 
               <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100">
                 {cvFiles.length === 0 ? (
                   <p className="py-6 text-center text-xs text-slate-500">
-                    No master CV files found yet. Upload a .pdf, .docx, .txt, or .md file above.
+                    No master CV files visible yet. Upload a .pdf, .docx, .txt, or .md file, or
+                    click Pick from Drive to authorise existing files.
                   </p>
                 ) : (
                   cvFiles.map((file) => {
@@ -287,7 +312,7 @@ export function FolderOnboarding({
 
             {/* Writing Examples Upload Panel */}
             <section className="rounded-lg border border-slate-200 bg-white p-6">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-950">Writing Examples</h2>
                   <p className="text-xs text-slate-500">
@@ -305,26 +330,42 @@ export function FolderOnboarding({
                     e.target.value = '';
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => writingInputRef.current?.click()}
-                  disabled={isUploadingWriting}
-                  className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {isUploadingWriting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>Upload Sample</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="onboarding-pick-writing-btn"
+                    onClick={() => void onPickWritingFromDrive()}
+                    disabled={isUploadingWriting || isPickingWriting}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isPickingWriting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>Pick from Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => writingInputRef.current?.click()}
+                    disabled={isUploadingWriting || isPickingWriting}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isUploadingWriting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>Upload Sample</span>
+                  </button>
+                </div>
               </div>
 
               <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100">
                 {writingFiles.length === 0 ? (
                   <p className="py-6 text-center text-xs text-slate-500">
-                    Optional but recommended: upload past cover letters or emails so your voice
-                    sounds unmistakably human.
+                    Optional but recommended: upload past cover letters or click Pick from Drive to
+                    authorise existing samples so your voice sounds unmistakably human.
                   </p>
                 ) : (
                   writingFiles.map((file) => {

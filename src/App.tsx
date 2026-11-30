@@ -21,6 +21,7 @@ import type {
 import {
   getDefaultGoogleClientId,
   loadApplicationHistory,
+  loadPickedFileIds,
   loadSettings,
   saveActiveCvFileIds,
   saveActiveWritingFileIds,
@@ -29,6 +30,7 @@ import {
   saveGeminiModel,
   saveGoogleClientId,
   saveIncludeBritishBanter,
+  savePickedFileIds,
   saveRootFolderName,
   saveSpellingLocale,
   saveWorkspaceFolders,
@@ -65,6 +67,7 @@ import {
   DriveFolderAccessError,
   exportTailoredDocsToDrive,
   findFubarRootFolders,
+  getDriveFileMetadata,
   listFolderFiles,
   manualRelinkWorkspaceFolders,
   readCareerNotesDoc,
@@ -74,7 +77,11 @@ import {
   updateCareerNotesDoc,
   uploadFileToFolder,
 } from './services/googleDrive';
-import { openGoogleDriveFolderPicker } from './services/googlePicker';
+import {
+  mergeUniqueDriveFiles,
+  openGoogleDriveFilePicker,
+  openGoogleDriveFolderPicker,
+} from './services/googlePicker';
 import {
   fetchAvailableGeminiModels,
   fetchJobDetailsFromUrl,
@@ -184,6 +191,7 @@ export default function App() {
   const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
   const [isScanningFolders, setIsScanningFolders] = useState(false);
   const [isOpeningPicker, setIsOpeningPicker] = useState(false);
+  const [pickingFilesBucket, setPickingFilesBucket] = useState<'cv' | 'writing' | null>(null);
   const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
   const [isUploadingCv, setIsUploadingCv] = useState(false);
   const [isUploadingWriting, setIsUploadingWriting] = useState(false);
@@ -285,23 +293,58 @@ export default function App() {
           findFubarRootFolders(token).catch(() => []),
         ]);
 
-        setCvFiles(listedCv);
-        setWritingFiles(listedWriting);
+        const hydrateRememberedPicked = async (
+          bucket: 'cv' | 'writing',
+          listed: DriveFile[]
+        ): Promise<DriveFile[]> => {
+          const rememberedIds = loadPickedFileIds(bucket);
+          if (rememberedIds.length === 0) return listed;
+          const listedIds = new Set(listed.map((f) => f.id));
+          const missingIds = rememberedIds.filter((id) => !listedIds.has(id));
+          if (missingIds.length === 0) return listed;
+
+          const fetched = await Promise.all(
+            missingIds.map((id) => getDriveFileMetadata(token, id))
+          );
+          const validExtras = fetched.filter(
+            (meta): meta is DriveFile =>
+              Boolean(meta && meta.mimeType !== 'application/vnd.google-apps.folder')
+          );
+
+          // Prune any remembered IDs that were trashed or revoked so future refreshes stay fast
+          const survivingIds = [
+            ...rememberedIds.filter((id) => listedIds.has(id)),
+            ...validExtras.map((f) => f.id),
+          ];
+          if (survivingIds.length !== rememberedIds.length) {
+            savePickedFileIds(bucket, survivingIds);
+          }
+
+          return mergeUniqueDriveFiles(listed, validExtras);
+        };
+
+        const [allCv, allWriting] = await Promise.all([
+          hydrateRememberedPicked('cv', listedCv),
+          hydrateRememberedPicked('writing', listedWriting),
+        ]);
+
+        setCvFiles(allCv);
+        setWritingFiles(allWriting);
         setCareerNotesContent(notesText);
         setScannedFubarFolders(matchingFubarDirs);
 
         setSettings((prev) => {
           const validCvIds = prev.activeCvFileIds.filter((id) =>
-            listedCv.some((f) => f.id === id)
+            allCv.some((f) => f.id === id)
           );
           const nextCvIds =
-            validCvIds.length > 0 ? validCvIds : listedCv.map((f) => f.id);
+            validCvIds.length > 0 ? validCvIds : allCv.map((f) => f.id);
 
           const validWritingIds = prev.activeWritingFileIds.filter((id) =>
-            listedWriting.some((f) => f.id === id)
+            allWriting.some((f) => f.id === id)
           );
           const nextWritingIds =
-            validWritingIds.length > 0 ? validWritingIds : listedWriting.map((f) => f.id);
+            validWritingIds.length > 0 ? validWritingIds : allWriting.map((f) => f.id);
 
           saveActiveCvFileIds(nextCvIds);
           saveActiveWritingFileIds(nextWritingIds);
@@ -997,6 +1040,145 @@ export default function App() {
     }
   };
 
+  const handlePickFilesFromDrive = async (
+    bucket: 'cv' | 'writing'
+  ): Promise<string | null> => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    const bucketLabel = bucket === 'cv' ? 'Current CV' : 'Writing Examples';
+
+    if (isSandbox) {
+      setPickingFilesBucket(bucket);
+      try {
+        await new Promise((r) => window.setTimeout(r, 180));
+        const pickedFile: DriveFile =
+          bucket === 'cv'
+            ? {
+                id: `sandbox-picked-cv-${Date.now()}`,
+                name: 'Existing_Master_CV_2026.pdf',
+                mimeType: 'application/pdf',
+                size: '218400',
+                modifiedTime: new Date().toISOString(),
+                localContent:
+                  'Pre-existing CV authorised via Google Picker (Local Preview).',
+              }
+            : {
+                id: `sandbox-picked-writing-${Date.now()}`,
+                name: 'Existing_Cover_Letter_Sample.docx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                size: '38912',
+                modifiedTime: new Date().toISOString(),
+                localContent:
+                  'Pre-existing writing sample authorised via Google Picker (Local Preview).',
+              };
+
+        if (bucket === 'cv') {
+          setCvFiles((prev) => mergeUniqueDriveFiles([pickedFile], prev));
+          setSettings((prev) => ({
+            ...prev,
+            activeCvFileIds: Array.from(new Set([...prev.activeCvFileIds, pickedFile.id])),
+          }));
+        } else {
+          setWritingFiles((prev) => mergeUniqueDriveFiles([pickedFile], prev));
+          setSettings((prev) => ({
+            ...prev,
+            activeWritingFileIds: Array.from(
+              new Set([...prev.activeWritingFileIds, pickedFile.id])
+            ),
+          }));
+        }
+
+        const msg = `Authorised "${pickedFile.name}" via Google Picker (Local Preview) and activated it in ${bucketLabel}.`;
+        setSuccessBanner(msg);
+        return msg;
+      } finally {
+        setPickingFilesBucket(null);
+      }
+    }
+
+    if (!accessToken || !settingsRef.current.folders) {
+      const msg = 'Sign in with Google Drive and link your FUBAR-Jobs folders first.';
+      setErrorBanner(msg);
+      throw new Error(msg);
+    }
+
+    const folders = settingsRef.current.folders;
+    const targetFolderId = bucket === 'cv' ? folders.cvFolderId : folders.writingFolderId;
+    const targetFolderName = bucket === 'cv' ? folders.cvFolderName : folders.writingFolderName;
+
+    setPickingFilesBucket(bucket);
+    try {
+      const picked = await openGoogleDriveFilePicker({
+        accessToken,
+        clientId: settingsRef.current.googleClientId,
+        parentFolderId: targetFolderId,
+        parentFolderLabel: targetFolderName,
+        title: `Pick Existing ${bucketLabel} Files from Google Drive`,
+      });
+
+      if (picked.length === 0) {
+        return null;
+      }
+
+      // Fetch fresh Drive metadata for each newly authorized file and re-list the subfolder
+      const [listedInFolder, pickedMetaList] = await Promise.all([
+        listFolderFiles(accessToken, targetFolderId).catch(() => []),
+        Promise.all(
+          picked.map(async (item): Promise<DriveFile> => {
+            const meta = await getDriveFileMetadata(accessToken, item.id);
+            if (meta) return meta;
+            return {
+              id: item.id,
+              name: item.name,
+              mimeType: item.mimeType,
+              size: item.sizeBytes !== undefined ? String(item.sizeBytes) : undefined,
+              webViewLink: item.url,
+              modifiedTime: new Date().toISOString(),
+            };
+          })
+        ),
+      ]);
+
+      const newlyPickedIds = pickedMetaList.map((f) => f.id);
+      const updatedPickedIds = Array.from(
+        new Set([...loadPickedFileIds(bucket), ...newlyPickedIds])
+      );
+      savePickedFileIds(bucket, updatedPickedIds);
+
+      if (bucket === 'cv') {
+        setCvFiles((prev) =>
+          mergeUniqueDriveFiles(listedInFolder, mergeUniqueDriveFiles(pickedMetaList, prev))
+        );
+        setSettings((prev) => {
+          const next = Array.from(new Set([...prev.activeCvFileIds, ...newlyPickedIds]));
+          saveActiveCvFileIds(next);
+          return { ...prev, activeCvFileIds: next };
+        });
+      } else {
+        setWritingFiles((prev) =>
+          mergeUniqueDriveFiles(listedInFolder, mergeUniqueDriveFiles(pickedMetaList, prev))
+        );
+        setSettings((prev) => {
+          const next = Array.from(new Set([...prev.activeWritingFileIds, ...newlyPickedIds]));
+          saveActiveWritingFileIds(next);
+          return { ...prev, activeWritingFileIds: next };
+        });
+      }
+
+      const msg = `Granted Drive access to ${pickedMetaList.length} file(s) in ${bucketLabel} and activated them.`;
+      setSuccessBanner(msg);
+      return msg;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to pick files via Google Picker.';
+      setErrorBanner(msg);
+      throw new Error(msg);
+    } finally {
+      setPickingFilesBucket(null);
+    }
+  };
+
   const handleToggleFile = (fileId: string, bucket: 'cv' | 'writing') => {
     setSettings((prev) => {
       if (bucket === 'cv') {
@@ -1028,6 +1210,10 @@ export default function App() {
         if (!isSandbox && accessToken) {
           await deleteDriveFile(accessToken, file.id);
         }
+        savePickedFileIds(
+          bucket,
+          loadPickedFileIds(bucket).filter((id) => id !== file.id)
+        );
         if (bucket === 'cv') {
           setCvFiles((prev) => prev.filter((f) => f.id !== file.id));
           setSettings((prev) => {
@@ -1647,6 +1833,8 @@ export default function App() {
           isSettingUpFolders={isSettingUpFolders}
           isUploadingCv={isUploadingCv}
           isUploadingWriting={isUploadingWriting}
+          isPickingCv={pickingFilesBucket === 'cv'}
+          isPickingWriting={pickingFilesBucket === 'writing'}
           errorBanner={errorBanner}
           onInitializeFubarFolders={async () => {
             try {
@@ -1657,6 +1845,20 @@ export default function App() {
           }}
           onUploadCvFiles={(files) => handleUploadFiles(files, 'cv')}
           onUploadWritingFiles={(files) => handleUploadFiles(files, 'writing')}
+          onPickCvFromDrive={async () => {
+            try {
+              await handlePickFilesFromDrive('cv');
+            } catch {
+              // Error banner already updated in handler
+            }
+          }}
+          onPickWritingFromDrive={async () => {
+            try {
+              await handlePickFilesFromDrive('writing');
+            } catch {
+              // Error banner already updated in handler
+            }
+          }}
           onToggleCvFile={(id) => handleToggleFile(id, 'cv')}
           onToggleWritingFile={(id) => handleToggleFile(id, 'writing')}
           onFinishOnboarding={() => {
@@ -1764,6 +1966,8 @@ export default function App() {
                 isRefreshing={isRefreshingDrive}
                 isUploadingCv={isUploadingCv}
                 isUploadingWriting={isUploadingWriting}
+                isPickingCv={pickingFilesBucket === 'cv'}
+                isPickingWriting={pickingFilesBucket === 'writing'}
                 onRefresh={async () => {
                   if (!isSandbox && accessToken && settings.folders) {
                     await hydrateDriveFolderData(accessToken, settings.folders);
@@ -1771,6 +1975,20 @@ export default function App() {
                 }}
                 onUploadCv={(files) => handleUploadFiles(files, 'cv')}
                 onUploadWriting={(files) => handleUploadFiles(files, 'writing')}
+                onPickCvFromDrive={async () => {
+                  try {
+                    await handlePickFilesFromDrive('cv');
+                  } catch {
+                    // Error banner already updated in handler
+                  }
+                }}
+                onPickWritingFromDrive={async () => {
+                  try {
+                    await handlePickFilesFromDrive('writing');
+                  } catch {
+                    // Error banner already updated in handler
+                  }
+                }}
                 onToggleCv={(id) => handleToggleFile(id, 'cv')}
                 onToggleWriting={(id) => handleToggleFile(id, 'writing')}
                 onRequestDeleteFile={handleRequestDeleteFile}
@@ -1878,6 +2096,8 @@ export default function App() {
         }
         isScanningFolders={isScanningFolders}
         isOpeningPicker={isOpeningPicker}
+        isPickingCv={pickingFilesBucket === 'cv'}
+        isPickingWriting={pickingFilesBucket === 'writing'}
         isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
@@ -1888,6 +2108,7 @@ export default function App() {
         onSelectFolderWithPicker={handleSelectFolderWithPicker}
         onManualRelinkFolders={handleManualRelinkFolders}
         onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}
+        onPickFilesFromDrive={handlePickFilesFromDrive}
         onToggleFile={(id, bucket) => handleToggleFile(id, bucket)}
         onRequestDeleteFile={handleRequestDeleteFile}
         onRequestSaveNotes={handleRequestSaveCareerNotes}

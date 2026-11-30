@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractGoogleAppIdFromClientId } from './googlePicker';
+import type { DriveFile } from '../types';
+import {
+  extractGoogleAppIdFromClientId,
+  mergeUniqueDriveFiles,
+  normalizePickedDriveFiles,
+} from './googlePicker';
 import { DriveFolderAccessError, isDriveFolderAccessError } from './googleDrive';
 
 describe('googlePicker & drive.file access helpers', () => {
@@ -11,7 +16,10 @@ describe('googlePicker & drive.file access helpers', () => {
       ),
       '197116676262'
     );
-    assert.equal(extractGoogleAppIdFromClientId('  555123456789-abc123.apps.googleusercontent.com '), '555123456789');
+    assert.equal(
+      extractGoogleAppIdFromClientId('  555123456789-abc123.apps.googleusercontent.com '),
+      '555123456789'
+    );
     assert.equal(extractGoogleAppIdFromClientId('not-a-valid-client-id'), null);
     assert.equal(extractGoogleAppIdFromClientId(''), null);
     assert.equal(extractGoogleAppIdFromClientId(undefined), null);
@@ -31,5 +39,85 @@ describe('googlePicker & drive.file access helpers', () => {
 
     assert.equal(isDriveFolderAccessError(genericErr), false);
     assert.equal(isDriveFolderAccessError(null), false);
+  });
+
+  it('normalizes multi-select picked files while excluding folders, marker files, and duplicates', () => {
+    const picked = normalizePickedDriveFiles([
+      {
+        id: 'file-cv-1',
+        name: 'Master_CV_2026.pdf',
+        mimeType: 'application/pdf',
+        url: 'https://drive.google.com/file/d/file-cv-1/view',
+        sizeBytes: 184320,
+      },
+      {
+        id: 'file-cv-1',
+        name: 'Master_CV_2026.pdf',
+        mimeType: 'application/pdf',
+      },
+      {
+        id: 'folder-ignored',
+        name: 'Archive',
+        mimeType: 'application/vnd.google-apps.folder',
+      },
+      {
+        id: 'marker-ignored',
+        name: '.fubar-vault.json',
+        mimeType: 'application/json',
+      },
+      {
+        id: 'file-doc-2',
+        name: 'Senior PM CV',
+        mimeType: 'application/vnd.google-apps.document',
+      },
+      {
+        name: 'Missing ID',
+        mimeType: 'text/plain',
+      },
+    ]);
+
+    assert.equal(picked.length, 2);
+    assert.deepEqual(
+      picked.map((p) => p.id),
+      ['file-cv-1', 'file-doc-2']
+    );
+    assert.equal(picked[0].sizeBytes, 184320);
+  });
+
+  it('merges folder listings with picked files without duplicates or marker files', () => {
+    const listed: DriveFile[] = [
+      {
+        id: 'file-1',
+        name: 'Master_CV_2026.pdf',
+        mimeType: 'application/pdf',
+        size: '204800',
+      },
+      {
+        id: 'marker-1',
+        name: '.fubar-vault.json',
+        mimeType: 'application/json',
+      },
+    ];
+    const picked: DriveFile[] = [
+      {
+        id: 'file-1',
+        name: 'Master_CV_2026.pdf',
+        mimeType: 'application/pdf',
+      },
+      {
+        id: 'file-2',
+        name: 'Legacy_Cover_Letter.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        size: '45120',
+      },
+    ];
+
+    const merged = mergeUniqueDriveFiles(listed, picked);
+    assert.deepEqual(
+      merged.map((f) => f.id),
+      ['file-1', 'file-2']
+    );
+    // Primary metadata (with size) preserved for overlapping file-1
+    assert.equal(merged[0].size, '204800');
   });
 });

@@ -1,13 +1,26 @@
+import type { DriveFile } from '../types';
+import { filterUserDriveFiles, isVaultMarkerFile } from '../utils/vaultSelection';
+
 export interface PickedDriveFolder {
   id: string;
   name: string;
   url?: string;
 }
 
+export interface PickedDriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+  sizeBytes?: number;
+}
+
 interface GooglePickerDocsView {
   setIncludeFolders: (include: boolean) => GooglePickerDocsView;
   setSelectFolderEnabled: (enabled: boolean) => GooglePickerDocsView;
   setMimeTypes: (mimeTypes: string) => GooglePickerDocsView;
+  setParent?: (parentId: string) => GooglePickerDocsView;
+  setLabel?: (label: string) => GooglePickerDocsView;
   setMode?: (mode: string) => GooglePickerDocsView;
 }
 
@@ -18,6 +31,7 @@ interface GooglePickerInstance {
 interface GooglePickerBuilder {
   setTitle: (title: string) => GooglePickerBuilder;
   addView: (view: unknown) => GooglePickerBuilder;
+  enableFeature?: (feature: string) => GooglePickerBuilder;
   setOAuthToken: (token: string) => GooglePickerBuilder;
   setAppId: (appId: string) => GooglePickerBuilder;
   setOrigin: (origin: string) => GooglePickerBuilder;
@@ -25,11 +39,12 @@ interface GooglePickerBuilder {
   build: () => GooglePickerInstance;
 }
 
-interface GooglePickerDocument {
+export interface GooglePickerDocument {
   id?: string;
   name?: string;
   url?: string;
   mimeType?: string;
+  sizeBytes?: number;
 }
 
 interface GooglePickerCallbackData {
@@ -41,6 +56,9 @@ interface GooglePickerNamespace {
   ViewId: {
     FOLDERS: string;
     DOCS: string;
+  };
+  Feature?: {
+    MULTISELECT_ENABLED?: string;
   };
   Action: {
     PICKED: string;
@@ -75,17 +93,70 @@ function getGooglePickerNamespace(): GooglePickerNamespace | undefined {
 }
 
 const GAPI_SCRIPT_SRC = 'https://apis.google.com/js/api.js';
+const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 /**
  * Extracts the numeric Google Cloud Project Number (App ID) from an OAuth 2.0 Client ID
  * (e.g., `197116676262-c36bkh...apps.googleusercontent.com` -> `197116676262`).
  * Passing `.setAppId(appId)` to Google Picker is essential so Google grants `drive.file`
- * scope permissions for the selected folder to this exact OAuth application.
+ * scope permissions for the selected folder or files to this exact OAuth application.
  */
 export function extractGoogleAppIdFromClientId(clientId?: string | null): string | null {
   if (!clientId) return null;
   const match = clientId.trim().match(/^(\d+)-/);
   return match?.[1] ?? null;
+}
+
+/**
+ * Normalizes and deduplicates raw documents returned by Google Picker,
+ * excluding folders, missing IDs, and hidden `.fubar-vault.json` marker files.
+ */
+export function normalizePickedDriveFiles(
+  docs: GooglePickerDocument[] | undefined
+): PickedDriveFile[] {
+  if (!Array.isArray(docs) || docs.length === 0) return [];
+  const seen = new Set<string>();
+  const result: PickedDriveFile[] = [];
+
+  for (const doc of docs) {
+    const id = doc.id?.trim();
+    if (!id || seen.has(id)) continue;
+    const mimeType = doc.mimeType?.trim() || 'application/octet-stream';
+    if (mimeType === DRIVE_FOLDER_MIME) continue;
+    const name = doc.name?.trim() || 'Untitled Drive File';
+    if (isVaultMarkerFile({ name })) continue;
+
+    seen.add(id);
+    result.push({
+      id,
+      name,
+      mimeType,
+      url: doc.url,
+      sizeBytes: typeof doc.sizeBytes === 'number' && doc.sizeBytes >= 0 ? doc.sizeBytes : undefined,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Merges two DriveFile lists without duplicate IDs, preferring entries from
+ * `primary` (e.g. fresh folder listings) and stripping hidden marker files.
+ */
+export function mergeUniqueDriveFiles(
+  primary: DriveFile[],
+  secondary: DriveFile[]
+): DriveFile[] {
+  const byId = new Map<string, DriveFile>();
+  for (const file of filterUserDriveFiles(primary)) {
+    byId.set(file.id, file);
+  }
+  for (const file of filterUserDriveFiles(secondary)) {
+    if (!byId.has(file.id)) {
+      byId.set(file.id, file);
+    }
+  }
+  return Array.from(byId.values());
 }
 
 /**
@@ -191,7 +262,7 @@ export async function openGoogleDriveFolderPicker(params: {
       const foldersView = new pickerNs.DocsView(pickerNs.ViewId.FOLDERS)
         .setIncludeFolders(true)
         .setSelectFolderEnabled(true)
-        .setMimeTypes('application/vnd.google-apps.folder');
+        .setMimeTypes(DRIVE_FOLDER_MIME);
 
       const builder = new pickerNs.PickerBuilder()
         .setTitle(params.title || 'Choose Folder from Google Drive')
@@ -214,6 +285,85 @@ export async function openGoogleDriveFolderPicker(params: {
             resolve(null);
           }
         });
+
+      if (appId) {
+        builder.setAppId(appId);
+      }
+
+      const picker = builder.build();
+      picker.setVisible(true);
+    } catch (err) {
+      reject(
+        err instanceof Error
+          ? err
+          : new Error('Unable to open Google Picker. Allow popups/third-party Google widgets and retry.')
+      );
+    }
+  });
+}
+
+/**
+ * Opens Google Picker (`DocsView`) scoped to the user's `Current CV` or `Writing Examples`
+ * subfolder with multi-select enabled so users can grant `drive.file` access to pre-existing
+ * files in Google Drive without re-uploading them.
+ */
+export async function openGoogleDriveFilePicker(params: {
+  accessToken: string;
+  clientId?: string;
+  parentFolderId?: string;
+  parentFolderLabel?: string;
+  title?: string;
+}): Promise<PickedDriveFile[]> {
+  const token = params.accessToken.trim();
+  if (!token) {
+    throw new Error('Sign in with Google Drive first to open Google Picker.');
+  }
+
+  const pickerNs = await loadGooglePickerApi();
+  const appId = extractGoogleAppIdFromClientId(params.clientId);
+  const pickerOrigin = resolvePickerOrigin();
+
+  return new Promise<PickedDriveFile[]>((resolve, reject) => {
+    try {
+      const primaryView = new pickerNs.DocsView()
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(false);
+
+      if (params.parentFolderId && typeof primaryView.setParent === 'function') {
+        primaryView.setParent(params.parentFolderId);
+      }
+      if (params.parentFolderLabel && typeof primaryView.setLabel === 'function') {
+        primaryView.setLabel(params.parentFolderLabel);
+      }
+
+      const builder = new pickerNs.PickerBuilder()
+        .setTitle(params.title || 'Pick Existing Files from Google Drive')
+        .addView(primaryView)
+        .setOAuthToken(token)
+        .setOrigin(pickerOrigin)
+        .setCallback((data: GooglePickerCallbackData) => {
+          if (data.action === pickerNs.Action.PICKED) {
+            resolve(normalizePickedDriveFiles(data.docs));
+          } else if (data.action === pickerNs.Action.CANCEL) {
+            resolve([]);
+          }
+        });
+
+      // Also expose an "All Google Drive" tab in case the user wants to authorise a CV/sample stored elsewhere
+      if (params.parentFolderId) {
+        const allDriveView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
+          .setIncludeFolders(true)
+          .setSelectFolderEnabled(false);
+        if (typeof allDriveView.setLabel === 'function') {
+          allDriveView.setLabel('All Google Drive');
+        }
+        builder.addView(allDriveView);
+      }
+
+      const multiselectFeature = pickerNs.Feature?.MULTISELECT_ENABLED;
+      if (multiselectFeature && typeof builder.enableFeature === 'function') {
+        builder.enableFeature(multiselectFeature);
+      }
 
       if (appId) {
         builder.setAppId(appId);

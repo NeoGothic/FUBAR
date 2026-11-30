@@ -27,9 +27,13 @@ interface DriveVaultViewProps {
   isRefreshing: boolean;
   isUploadingCv: boolean;
   isUploadingWriting: boolean;
+  isPickingCv: boolean;
+  isPickingWriting: boolean;
   onRefresh: () => Promise<void>;
   onUploadCv: (files: FileList) => Promise<void>;
   onUploadWriting: (files: FileList) => Promise<void>;
+  onPickCvFromDrive: () => Promise<void>;
+  onPickWritingFromDrive: () => Promise<void>;
   onToggleCv: (id: string) => void;
   onToggleWriting: (id: string) => void;
   onRequestDeleteFile: (file: DriveFile, bucket: 'cv' | 'writing') => void;
@@ -45,9 +49,13 @@ export function DriveVaultView({
   isRefreshing,
   isUploadingCv,
   isUploadingWriting,
+  isPickingCv,
+  isPickingWriting,
   onRefresh,
   onUploadCv,
   onUploadWriting,
+  onPickCvFromDrive,
+  onPickWritingFromDrive,
   onToggleCv,
   onToggleWriting,
   onRequestDeleteFile,
@@ -83,6 +91,8 @@ export function DriveVaultView({
     activeIds: string[],
     bucket: 'cv' | 'writing',
     uploading: boolean,
+    picking: boolean,
+    onPickFromDrive: () => Promise<void>,
     inputRef: React.RefObject<HTMLInputElement | null>
   ) => (
     <section className="rounded-lg border border-slate-200 bg-white">
@@ -103,24 +113,42 @@ export function DriveVaultView({
             e.target.value = '';
           }}
         />
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          disabled={uploading}
-          className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-        >
-          {uploading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          <span>{bucket === 'cv' ? 'Upload CV File' : 'Upload Writing Sample'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid={`vault-pick-${bucket}-btn`}
+            onClick={() => void onPickFromDrive()}
+            disabled={uploading || picking}
+            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {picking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{picking ? 'Opening Picker...' : 'Pick from Drive'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={uploading || picking}
+            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {uploading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{bucket === 'cv' ? 'Upload CV File' : 'Upload Writing Sample'}</span>
+          </button>
+        </div>
       </div>
 
       {files.length === 0 ? (
         <div className="px-6 py-8 text-center text-sm text-slate-500">
-          No files in this folder yet. Upload a .pdf, .docx, .txt, or .md file to get started.
+          No files visible in this folder yet. Upload a .pdf, .docx, .txt, or .md file, or click{' '}
+          <strong className="font-semibold text-slate-700">Pick from Drive</strong> to grant access
+          to pre-existing files without re-uploading.
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -266,6 +294,8 @@ export function DriveVaultView({
         activeCvIds,
         'cv',
         isUploadingCv,
+        isPickingCv,
+        onPickCvFromDrive,
         cvInputRef
       )}
 
@@ -276,6 +306,8 @@ export function DriveVaultView({
         activeWritingIds,
         'writing',
         isUploadingWriting,
+        isPickingWriting,
+        onPickWritingFromDrive,
         writingInputRef
       )}
 

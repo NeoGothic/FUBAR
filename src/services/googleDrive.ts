@@ -89,7 +89,7 @@ export async function getDriveFileMetadata(
       accessToken,
       `${DRIVE_API}/files/${encodeURIComponent(
         fileId
-      )}?fields=id,name,mimeType,trashed,webViewLink,parents,modifiedTime,appProperties`
+      )}?fields=id,name,mimeType,size,trashed,webViewLink,parents,modifiedTime,appProperties`
     );
     const data = (await res.json()) as DriveFile & { trashed?: boolean };
     if (data.trashed) return null;
