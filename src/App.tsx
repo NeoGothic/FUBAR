@@ -62,6 +62,7 @@ import {
 import {
   deleteDriveFile,
   detectExistingWorkspaceFolders,
+  DriveFolderAccessError,
   exportTailoredDocsToDrive,
   findFubarRootFolders,
   listFolderFiles,
@@ -72,6 +73,7 @@ import {
   updateCareerNotesDoc,
   uploadFileToFolder,
 } from './services/googleDrive';
+import { openGoogleDriveFolderPicker } from './services/googlePicker';
 import {
   fetchAvailableGeminiModels,
   fetchJobDetailsFromUrl,
@@ -180,6 +182,7 @@ export default function App() {
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
   const [isScanningFolders, setIsScanningFolders] = useState(false);
+  const [isOpeningPicker, setIsOpeningPicker] = useState(false);
   const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
   const [isUploadingCv, setIsUploadingCv] = useState(false);
   const [isUploadingWriting, setIsUploadingWriting] = useState(false);
@@ -786,6 +789,69 @@ export default function App() {
     }
   };
 
+  const handleSelectFolderWithPicker = async (): Promise<string | null> => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+
+    if (isSandbox) {
+      setIsOpeningPicker(true);
+      try {
+        await new Promise((r) => window.setTimeout(r, 180));
+        const pickedId = 'sandbox-picker-fubar-jobs';
+        const updatedFolders: WorkspaceFolders = {
+          ...SANDBOX_FOLDERS,
+          rootFolderId: pickedId,
+          rootFolderName: FUBAR_ROOT_FOLDER_NAME,
+          rootFolderLink: `https://drive.google.com/drive/folders/${pickedId}`,
+        };
+        setSettings((prev) => ({
+          ...prev,
+          rootFolderName: FUBAR_ROOT_FOLDER_NAME,
+          folders: updatedFolders,
+        }));
+        const msg = `Selected "${FUBAR_ROOT_FOLDER_NAME}" via Google Picker (Local Preview) — access granted and subfolders refreshed.`;
+        setSuccessBanner(msg);
+        return msg;
+      } finally {
+        setIsOpeningPicker(false);
+      }
+    }
+
+    if (!accessToken) {
+      throw new Error('Sign in with Google Drive first to open Google Picker.');
+    }
+
+    setIsOpeningPicker(true);
+    try {
+      const picked = await openGoogleDriveFolderPicker({
+        accessToken,
+        clientId: settingsRef.current.googleClientId,
+        title: `Choose your ${FUBAR_ROOT_FOLDER_NAME} Folder from Google Drive`,
+      });
+      if (!picked) {
+        return null;
+      }
+
+      setIsSettingUpFolders(true);
+      const bound = await setupWorkspaceFolders(accessToken, picked.id);
+      saveRootFolderName(bound.rootFolderName || FUBAR_ROOT_FOLDER_NAME);
+      saveWorkspaceFolders(bound);
+      setScannedFubarFolders([]);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        foldersState: 'passed',
+        foldersDetail: `Linked to "${bound.rootFolderName}" via Google Picker (Current CV, Writing Examples, Career Notes).`,
+      }));
+      await hydrateDriveFolderData(accessToken, bound);
+      const msg = `Selected "${bound.rootFolderName}" via Google Picker — granted drive.file access and refreshed Current CV, Writing Examples, and Career Notes.`;
+      setSuccessBanner(msg);
+      return msg;
+    } finally {
+      setIsOpeningPicker(false);
+      setIsSettingUpFolders(false);
+    }
+  };
+
   const handleManualRelinkFolders = async (payload: ManualRelinkPayload): Promise<string> => {
     setErrorBanner(null);
     setSuccessBanner(null);
@@ -795,6 +861,12 @@ export default function App() {
       if (!parsedId) {
         throw new Error(
           'Enter a valid Google Drive folder URL (e.g. https://drive.google.com/drive/folders/...) or Folder ID.'
+        );
+      }
+      if (/restricted|403|404/i.test(parsedId)) {
+        throw new DriveFolderAccessError(
+          `Unable to access the "${FUBAR_ROOT_FOLDER_NAME}" Google Drive folder (HTTP 404). Because F.U.B.A.R. uses Google's privacy-first drive.file scope, folders created manually in Drive must be authorised once via Google Picker.`,
+          404
         );
       }
       const updatedFolders: WorkspaceFolders = {
@@ -1797,6 +1869,7 @@ export default function App() {
           isSavingNotes
         }
         isScanningFolders={isScanningFolders}
+        isOpeningPicker={isOpeningPicker}
         isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
@@ -1804,6 +1877,7 @@ export default function App() {
         onRefreshGeminiModels={handleRefreshGeminiModels}
         onRescanFubarFolders={handleRescanFubarFolders}
         onSelectScannedRootFolder={(folderId) => handleInitializeOrLinkFubarFolders(folderId)}
+        onSelectFolderWithPicker={handleSelectFolderWithPicker}
         onManualRelinkFolders={handleManualRelinkFolders}
         onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}
         onToggleFile={(id, bucket) => handleToggleFile(id, bucket)}

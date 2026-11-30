@@ -25,6 +25,27 @@ export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 export const CAREER_NOTES_TITLE = 'Verified Career Notes';
 export { FUBAR_ROOT_FOLDER_NAME };
 
+export class DriveFolderAccessError extends Error {
+  readonly code = 'DRIVE_FILE_PERMISSION_REQUIRED' as const;
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'DriveFolderAccessError';
+    this.status = status;
+  }
+}
+
+export function isDriveFolderAccessError(err: unknown): err is DriveFolderAccessError {
+  return (
+    err instanceof DriveFolderAccessError ||
+    (typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: unknown }).code === 'DRIVE_FILE_PERMISSION_REQUIRED')
+  );
+}
+
 function escapeDriveQuery(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
@@ -393,9 +414,60 @@ export async function detectExistingWorkspaceFolders(
   return { folders, matchingRoots };
 }
 
+async function fetchFolderMetadataStrict(
+  accessToken: string,
+  folderId: string,
+  label: string
+): Promise<DriveFile> {
+  const res = await fetch(
+    `${DRIVE_API}/files/${encodeURIComponent(
+      folderId
+    )}?fields=id,name,mimeType,trashed,webViewLink,parents`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  if (res.status === 403 || res.status === 404) {
+    throw new DriveFolderAccessError(
+      `Unable to access the "${label}" Google Drive folder (HTTP ${res.status}). Because F.U.B.A.R. uses Google's privacy-first drive.file scope, folders created manually in Drive must be authorised once via Google Picker.`,
+      res.status
+    );
+  }
+
+  if (!res.ok) {
+    let detail = `Google Drive API error (HTTP ${res.status})`;
+    try {
+      const json = (await res.json()) as { error?: { message?: string } };
+      if (json?.error?.message) {
+        detail = `Google Drive error (${res.status}): ${json.error.message}`;
+      }
+    } catch {
+      // Keep default status detail
+    }
+    throw new Error(detail);
+  }
+
+  const data = (await res.json()) as DriveFile & { trashed?: boolean };
+  if (data.trashed) {
+    throw new Error(
+      `The "${label}" Google Drive folder is in the trash. Restore it in Google Drive or choose another folder.`
+    );
+  }
+  if (data.mimeType !== FOLDER_MIME) {
+    throw new Error(
+      `The "${label}" Google Drive link points to a file rather than a folder. Please paste a folder URL/ID or use Google Picker.`
+    );
+  }
+  return data;
+}
+
 /**
  * Manual Relink override from Settings: parses Drive folder URLs or raw folder IDs,
- * validates that the root folder exists and is accessible, and rebinds subfolders.
+ * validates that the root folder (and any optional subfolder overrides) exist and are
+ * accessible under `drive.file`, and rebinds subfolders.
  */
 export async function manualRelinkWorkspaceFolders(
   accessToken: string,
@@ -413,12 +485,7 @@ export async function manualRelinkWorkspaceFolders(
     );
   }
 
-  const rootMeta = await getDriveFileMetadata(accessToken, rootId);
-  if (!rootMeta || rootMeta.mimeType !== FOLDER_MIME) {
-    throw new Error(
-      'Unable to access that Google Drive folder. Verify the URL/ID and note that drive.file access only covers folders created or opened with F.U.B.A.R.'
-    );
-  }
+  const rootMeta = await fetchFolderMetadataStrict(accessToken, rootId, FUBAR_ROOT_FOLDER_NAME);
 
   const parseOptional = (raw: string | undefined, label: string): string | undefined => {
     const trimmed = raw?.trim();
@@ -430,11 +497,25 @@ export async function manualRelinkWorkspaceFolders(
     return id;
   };
 
+  const cvOverrideId = parseOptional(inputs.cvFolderInput, 'Current CV');
+  const writingOverrideId = parseOptional(inputs.writingFolderInput, 'Writing Examples');
+  const notesOverrideId = parseOptional(inputs.notesFolderInput, 'Career Notes');
+
+  if (cvOverrideId) {
+    await fetchFolderMetadataStrict(accessToken, cvOverrideId, 'Current CV');
+  }
+  if (writingOverrideId) {
+    await fetchFolderMetadataStrict(accessToken, writingOverrideId, 'Writing Examples');
+  }
+  if (notesOverrideId) {
+    await fetchFolderMetadataStrict(accessToken, notesOverrideId, 'Career Notes');
+  }
+
   return bindWorkspaceToRootFolder(accessToken, rootMeta, {
     manualOverrides: {
-      cvFolderId: parseOptional(inputs.cvFolderInput, 'Current CV'),
-      writingFolderId: parseOptional(inputs.writingFolderInput, 'Writing Examples'),
-      notesFolderId: parseOptional(inputs.notesFolderInput, 'Career Notes'),
+      cvFolderId: cvOverrideId,
+      writingFolderId: writingOverrideId,
+      notesFolderId: notesOverrideId,
     },
   });
 }

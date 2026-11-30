@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FolderOpen,
   FolderSync,
   Loader2,
   LogOut,
@@ -19,6 +21,7 @@ import type {
   DriveFile,
   SpellingLocale,
 } from '../types';
+import { isDriveFolderAccessError } from '../services/googleDrive';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
 import { formatFileSize } from '../utils/folderName';
 import { FUBAR_ROOT_FOLDER_NAME } from '../utils/driveFolderId';
@@ -52,6 +55,7 @@ interface SettingsModalProps {
   isSandbox: boolean;
   isBusy: boolean;
   isScanningFolders: boolean;
+  isOpeningPicker: boolean;
   isRefreshingModels: boolean;
   onClose: () => void;
   onSaveCredentialsAndLocale: (payload: {
@@ -65,6 +69,7 @@ interface SettingsModalProps {
   onRefreshGeminiModels: (apiKeyOverride?: string) => Promise<void>;
   onRescanFubarFolders: () => Promise<string>;
   onSelectScannedRootFolder: (folderId: string) => Promise<string>;
+  onSelectFolderWithPicker: () => Promise<string | null>;
   onManualRelinkFolders: (payload: ManualRelinkPayload) => Promise<string>;
   onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
   onToggleFile: (fileId: string, bucket: 'cv' | 'writing') => void;
@@ -87,6 +92,7 @@ export function SettingsModal({
   isSandbox,
   isBusy,
   isScanningFolders,
+  isOpeningPicker,
   isRefreshingModels,
   onClose,
   onSaveCredentialsAndLocale,
@@ -94,6 +100,7 @@ export function SettingsModal({
   onRefreshGeminiModels,
   onRescanFubarFolders,
   onSelectScannedRootFolder,
+  onSelectFolderWithPicker,
   onManualRelinkFolders,
   onUploadFile,
   onToggleFile,
@@ -109,6 +116,7 @@ export function SettingsModal({
   const [manualWritingInput, setManualWritingInput] = useState('');
   const [manualNotesInput, setManualNotesInput] = useState('');
   const [manualRelinkError, setManualRelinkError] = useState<string | null>(null);
+  const [manualRelinkNeedsPicker, setManualRelinkNeedsPicker] = useState(false);
   const [clientIdInput, setClientIdInput] = useState(settings.googleClientId);
   const [geminiKeyInput, setGeminiKeyInput] = useState(settings.geminiApiKey);
   const [selectedModelInput, setSelectedModelInput] = useState(
@@ -135,6 +143,7 @@ export function SettingsModal({
       setShowAdvancedDev(false);
       setShowManualRelink(false);
       setManualRelinkError(null);
+      setManualRelinkNeedsPicker(false);
       return;
     }
     setManualRootInput('');
@@ -142,6 +151,7 @@ export function SettingsModal({
     setManualWritingInput('');
     setManualNotesInput('');
     setManualRelinkError(null);
+    setManualRelinkNeedsPicker(false);
     const trimmedSaved = settings.googleClientId.trim();
     setClientIdInput(trimmedSaved && trimmedSaved !== defaultClientId ? trimmedSaved : '');
     setGeminiKeyInput(settings.geminiApiKey);
@@ -174,6 +184,27 @@ export function SettingsModal({
     }
     setLocalMsg(null);
     await onUploadFile(files, bucket);
+  };
+
+  const handleLaunchFolderPicker = async () => {
+    setManualRelinkError(null);
+    setManualRelinkNeedsPicker(false);
+    setLocalMsg(null);
+    try {
+      const msg = await onSelectFolderWithPicker();
+      if (msg) {
+        setLocalMsg(msg);
+        setManualRootInput('');
+        setManualCvInput('');
+        setManualWritingInput('');
+        setManualNotesInput('');
+      }
+    } catch (err) {
+      setManualRelinkError(
+        err instanceof Error ? err.message : 'Unable to select folder via Google Picker.'
+      );
+      setManualRelinkNeedsPicker(false);
+    }
   };
 
   return (
@@ -418,7 +449,7 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* Expandable Manual Relink (Folder URL / ID Override) */}
+                {/* Expandable Manual Relink (Google Picker + Folder URL / ID Override) */}
                 <div className="rounded-md border border-slate-200 bg-slate-50/70">
                   <button
                     type="button"
@@ -427,7 +458,7 @@ export function SettingsModal({
                     onClick={() => setShowManualRelink((prev) => !prev)}
                     className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:text-slate-950"
                   >
-                    <span>Manual Relink (Paste Google Drive Folder URL or Folder ID)</span>
+                    <span>Manual Relink (Choose Folder from Google Drive or Paste URL / ID)</span>
                     {showManualRelink ? (
                       <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
                     ) : (
@@ -436,143 +467,221 @@ export function SettingsModal({
                   </button>
 
                   {showManualRelink && (
-                    <div className="border-t border-slate-200 bg-white p-4 space-y-3.5 rounded-b-md">
-                      <p className="text-[11px] leading-relaxed text-slate-600">
-                        Paste a Google Drive folder URL (e.g.{' '}
-                        <code className="font-mono text-slate-800">
-                          https://drive.google.com/drive/folders/...
-                        </code>
-                        ) or raw Folder ID to bind your root{' '}
-                        <code className="font-mono text-slate-800">{FUBAR_ROOT_FOLDER_NAME}</code>{' '}
-                        folder directly. Subfolders are auto-detected inside it unless you also
-                        specify optional subfolder IDs below.
-                      </p>
-
-                      <div>
-                        <label
-                          htmlFor="settings-manual-root-id"
-                          className="block text-xs font-semibold text-slate-800"
-                        >
-                          Root {FUBAR_ROOT_FOLDER_NAME} Folder URL or ID
-                        </label>
-                        <input
-                          id="settings-manual-root-id"
-                          type="text"
-                          value={manualRootInput}
-                          onChange={(e) => {
-                            setManualRootInput(e.target.value);
-                            setManualRelinkError(null);
-                          }}
-                          placeholder="https://drive.google.com/drive/folders/1AbCdEf... or Folder ID"
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div>
-                          <label
-                            htmlFor="settings-manual-cv-id"
-                            className="block text-[11px] font-semibold text-slate-700"
+                    <div className="border-t border-slate-200 bg-white p-4 space-y-4 rounded-b-md">
+                      {/* Primary Option: Google Picker (Grants drive.file permission) */}
+                      <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-950">
+                              Choose Folder from Google Drive (Recommended)
+                            </p>
+                            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                              Selecting your{' '}
+                              <code className="font-mono text-slate-800">
+                                {FUBAR_ROOT_FOLDER_NAME}
+                              </code>{' '}
+                              folder through Google Picker automatically grants F.U.B.A.R.{' '}
+                              <code className="font-mono text-slate-800">drive.file</code> access to
+                              that folder and its contents—even if you created it manually in Drive.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="select-folder-picker-btn"
+                            disabled={isBusy || isOpeningPicker}
+                            onClick={() => void handleLaunchFolderPicker()}
+                            className="inline-flex items-center justify-center gap-2 rounded-md bg-accent-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
-                            Current CV (Optional URL/ID)
-                          </label>
-                          <input
-                            id="settings-manual-cv-id"
-                            type="text"
-                            value={manualCvInput}
-                            onChange={(e) => {
-                              setManualCvInput(e.target.value);
-                              setManualRelinkError(null);
-                            }}
-                            placeholder="Auto-detect"
-                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="settings-manual-writing-id"
-                            className="block text-[11px] font-semibold text-slate-700"
-                          >
-                            Writing Examples (Optional)
-                          </label>
-                          <input
-                            id="settings-manual-writing-id"
-                            type="text"
-                            value={manualWritingInput}
-                            onChange={(e) => {
-                              setManualWritingInput(e.target.value);
-                              setManualRelinkError(null);
-                            }}
-                            placeholder="Auto-detect"
-                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="settings-manual-notes-id"
-                            className="block text-[11px] font-semibold text-slate-700"
-                          >
-                            Career Notes (Optional)
-                          </label>
-                          <input
-                            id="settings-manual-notes-id"
-                            type="text"
-                            value={manualNotesInput}
-                            onChange={(e) => {
-                              setManualNotesInput(e.target.value);
-                              setManualRelinkError(null);
-                            }}
-                            placeholder="Auto-detect"
-                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
-                          />
+                            {isOpeningPicker ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isOpeningPicker
+                                ? 'Opening Google Picker...'
+                                : 'Select Folder via Google Picker'}
+                            </span>
+                          </button>
                         </div>
                       </div>
 
-                      {manualRelinkError && (
-                        <p className="text-xs font-medium text-red-700">{manualRelinkError}</p>
-                      )}
+                      {/* Secondary Option: Paste URL or Folder ID */}
+                      <div className="space-y-3 border-t border-slate-100 pt-3.5">
+                        <p className="text-[11px] leading-relaxed text-slate-600">
+                          Or paste a Google Drive folder URL (e.g.{' '}
+                          <code className="font-mono text-slate-800">
+                            https://drive.google.com/drive/folders/...
+                          </code>
+                          ) or raw Folder ID for a folder F.U.B.A.R. already has permission to
+                          access. Subfolders are auto-detected inside it unless you specify optional
+                          subfolder IDs below.
+                        </p>
 
-                      <div>
-                        <button
-                          type="button"
-                          data-testid="manual-relink-submit-btn"
-                          disabled={isBusy}
-                          onClick={async () => {
-                            if (!manualRootInput.trim()) {
-                              setManualRelinkError(
-                                'Paste a Google Drive folder URL or Folder ID to bind.'
-                              );
-                              return;
-                            }
-                            setManualRelinkError(null);
-                            setLocalMsg(null);
-                            try {
-                              const msg = await onManualRelinkFolders({
-                                rootFolderInput: manualRootInput.trim(),
-                                cvFolderInput: manualCvInput.trim() || undefined,
-                                writingFolderInput: manualWritingInput.trim() || undefined,
-                                notesFolderInput: manualNotesInput.trim() || undefined,
-                              });
-                              setLocalMsg(msg);
-                              setManualRootInput('');
-                              setManualCvInput('');
-                              setManualWritingInput('');
-                              setManualNotesInput('');
-                            } catch (err) {
-                              setManualRelinkError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Unable to bind manual folder ID.'
-                              );
-                            }
-                          }}
-                          className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Bind Manual Folder(s) &amp; Refresh</span>
-                        </button>
+                        <div>
+                          <label
+                            htmlFor="settings-manual-root-id"
+                            className="block text-xs font-semibold text-slate-800"
+                          >
+                            Root {FUBAR_ROOT_FOLDER_NAME} Folder URL or ID
+                          </label>
+                          <input
+                            id="settings-manual-root-id"
+                            type="text"
+                            value={manualRootInput}
+                            onChange={(e) => {
+                              setManualRootInput(e.target.value);
+                              setManualRelinkError(null);
+                              setManualRelinkNeedsPicker(false);
+                            }}
+                            placeholder="https://drive.google.com/drive/folders/1AbCdEf... or Folder ID"
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <label
+                              htmlFor="settings-manual-cv-id"
+                              className="block text-[11px] font-semibold text-slate-700"
+                            >
+                              Current CV (Optional URL/ID)
+                            </label>
+                            <input
+                              id="settings-manual-cv-id"
+                              type="text"
+                              value={manualCvInput}
+                              onChange={(e) => {
+                                setManualCvInput(e.target.value);
+                                setManualRelinkError(null);
+                                setManualRelinkNeedsPicker(false);
+                              }}
+                              placeholder="Auto-detect"
+                              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="settings-manual-writing-id"
+                              className="block text-[11px] font-semibold text-slate-700"
+                            >
+                              Writing Examples (Optional)
+                            </label>
+                            <input
+                              id="settings-manual-writing-id"
+                              type="text"
+                              value={manualWritingInput}
+                              onChange={(e) => {
+                                setManualWritingInput(e.target.value);
+                                setManualRelinkError(null);
+                                setManualRelinkNeedsPicker(false);
+                              }}
+                              placeholder="Auto-detect"
+                              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="settings-manual-notes-id"
+                              className="block text-[11px] font-semibold text-slate-700"
+                            >
+                              Career Notes (Optional)
+                            </label>
+                            <input
+                              id="settings-manual-notes-id"
+                              type="text"
+                              value={manualNotesInput}
+                              onChange={(e) => {
+                                setManualNotesInput(e.target.value);
+                                setManualRelinkError(null);
+                                setManualRelinkNeedsPicker(false);
+                              }}
+                              placeholder="Auto-detect"
+                              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-accent-700 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {manualRelinkError && (
+                          <div
+                            role="alert"
+                            data-testid="manual-relink-error-alert"
+                            className="rounded-md border border-red-200 bg-red-50 p-3.5 text-xs text-red-900 space-y-2.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <AlertCircle
+                                className="mt-0.5 h-4 w-4 shrink-0 text-red-700"
+                                aria-hidden="true"
+                              />
+                              <p className="leading-relaxed font-medium">{manualRelinkError}</p>
+                            </div>
+                            {manualRelinkNeedsPicker && (
+                              <div className="pl-6">
+                                <button
+                                  type="button"
+                                  data-testid="grant-access-picker-btn"
+                                  disabled={isBusy || isOpeningPicker}
+                                  onClick={() => void handleLaunchFolderPicker()}
+                                  className="inline-flex items-center gap-1.5 rounded-md bg-accent-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50"
+                                >
+                                  {isOpeningPicker ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                  <span>Grant Access via Google Picker</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div>
+                          <button
+                            type="button"
+                            data-testid="manual-relink-submit-btn"
+                            disabled={isBusy || isOpeningPicker}
+                            onClick={async () => {
+                              if (!manualRootInput.trim()) {
+                                setManualRelinkError(
+                                  'Paste a Google Drive folder URL or Folder ID to bind.'
+                                );
+                                setManualRelinkNeedsPicker(false);
+                                return;
+                              }
+                              setManualRelinkError(null);
+                              setManualRelinkNeedsPicker(false);
+                              setLocalMsg(null);
+                              try {
+                                const msg = await onManualRelinkFolders({
+                                  rootFolderInput: manualRootInput.trim(),
+                                  cvFolderInput: manualCvInput.trim() || undefined,
+                                  writingFolderInput: manualWritingInput.trim() || undefined,
+                                  notesFolderInput: manualNotesInput.trim() || undefined,
+                                });
+                                setLocalMsg(msg);
+                                setManualRootInput('');
+                                setManualCvInput('');
+                                setManualWritingInput('');
+                                setManualNotesInput('');
+                              } catch (err) {
+                                const needsPicker = isDriveFolderAccessError(err);
+                                setManualRelinkNeedsPicker(needsPicker);
+                                setManualRelinkError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to bind manual folder ID.'
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Bind Manual Folder(s) &amp; Refresh</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
