@@ -288,6 +288,7 @@ export async function runFactAndGapAudit(
     availableModels?: GeminiModelOption[];
     cvDocs: ParsedSourceDocument[];
     careerNotesText: string;
+    careerNotesDocs?: ParsedSourceDocument[];
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
     onModelResolved?: (info: ModelCompletionInfo) => void;
@@ -318,6 +319,7 @@ HONEST JOB COMPATIBILITY SCORING RULES:
         params.careerNotesText.trim() || '(No verified notes recorded yet.)'
       }\n--- End Verified Career Notes ---`,
     },
+    ...buildSourceParts('Additional Verified Career Notes File', params.careerNotesDocs ?? []),
     {
       text: `--- Target Job Application ---
 Job Title: ${params.jobInput.jobTitle}
@@ -470,6 +472,7 @@ export async function generateTailoredApplication(
     cvDocs: ParsedSourceDocument[];
     writingExampleDocs: ParsedSourceDocument[];
     careerNotesText: string;
+    careerNotesDocs?: ParsedSourceDocument[];
     confirmedAnswers: CareerNoteEntry[];
     skippedQuestions: Array<{ title: string; question: string }>;
     initialCompatibility?: JobCompatibility;
@@ -521,6 +524,7 @@ VERIFIED JOB COMPATIBILITY SCORING RULES:
         params.careerNotesText.trim() || '(None recorded)'
       }\n--- End Verified Career Notes ---`,
     },
+    ...buildSourceParts('Additional Verified Career Notes File', params.careerNotesDocs ?? []),
     {
       text: `--- Session Clarification Responses ---
 Pre-Clarification Baseline Compatibility Score: ${

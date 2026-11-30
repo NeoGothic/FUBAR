@@ -19,8 +19,10 @@ const STORAGE_KEYS = {
   folders: 'fubar_folders_v1',
   activeCvIds: 'fubar_active_cv_ids',
   activeWritingIds: 'fubar_active_writing_ids',
+  activeNotesIds: 'fubar_active_notes_ids',
   pickedCvIds: 'fubar_picked_cv_file_ids',
   pickedWritingIds: 'fubar_picked_writing_file_ids',
+  pickedNotesIds: 'fubar_picked_notes_file_ids',
   history: 'fubar_application_history',
 } as const;
 
@@ -157,6 +159,7 @@ export function loadSettings(): AppSettings {
 
   let activeCvFileIds: string[] = [];
   let activeWritingFileIds: string[] = [];
+  let activeNotesFileIds: string[] = [];
   try {
     const rawCv = safeGetLocal(STORAGE_KEYS.activeCvIds, LEGACY_STORAGE_KEYS.activeCvIds);
     if (rawCv) activeCvFileIds = JSON.parse(rawCv) as string[];
@@ -172,6 +175,12 @@ export function loadSettings(): AppSettings {
   } catch {
     activeWritingFileIds = [];
   }
+  try {
+    const rawNotes = safeGetLocal(STORAGE_KEYS.activeNotesIds);
+    if (rawNotes) activeNotesFileIds = JSON.parse(rawNotes) as string[];
+  } catch {
+    activeNotesFileIds = [];
+  }
 
   const banterRaw = safeGetLocal(STORAGE_KEYS.britishBanter);
   const includeBritishBanter = banterRaw === 'false' ? false : true;
@@ -186,6 +195,7 @@ export function loadSettings(): AppSettings {
     folders,
     activeCvFileIds,
     activeWritingFileIds,
+    activeNotesFileIds,
   };
 }
 
@@ -240,8 +250,17 @@ export function saveActiveWritingFileIds(ids: string[]): void {
   safeSetLocal(STORAGE_KEYS.activeWritingIds, JSON.stringify(ids));
 }
 
-export function loadPickedFileIds(bucket: 'cv' | 'writing'): string[] {
-  const key = bucket === 'cv' ? STORAGE_KEYS.pickedCvIds : STORAGE_KEYS.pickedWritingIds;
+export function saveActiveNotesFileIds(ids: string[]): void {
+  safeSetLocal(STORAGE_KEYS.activeNotesIds, JSON.stringify(ids));
+}
+
+export function loadPickedFileIds(bucket: 'cv' | 'writing' | 'notes'): string[] {
+  const key =
+    bucket === 'cv'
+      ? STORAGE_KEYS.pickedCvIds
+      : bucket === 'writing'
+        ? STORAGE_KEYS.pickedWritingIds
+        : STORAGE_KEYS.pickedNotesIds;
   try {
     const raw = safeGetLocal(key);
     if (!raw) return [];
@@ -254,8 +273,13 @@ export function loadPickedFileIds(bucket: 'cv' | 'writing'): string[] {
   }
 }
 
-export function savePickedFileIds(bucket: 'cv' | 'writing', ids: string[]): void {
-  const key = bucket === 'cv' ? STORAGE_KEYS.pickedCvIds : STORAGE_KEYS.pickedWritingIds;
+export function savePickedFileIds(bucket: 'cv' | 'writing' | 'notes', ids: string[]): void {
+  const key =
+    bucket === 'cv'
+      ? STORAGE_KEYS.pickedCvIds
+      : bucket === 'writing'
+        ? STORAGE_KEYS.pickedWritingIds
+        : STORAGE_KEYS.pickedNotesIds;
   const unique = Array.from(new Set(ids.filter((id) => Boolean(id && id.trim()))));
   safeSetLocal(key, unique.length > 0 ? JSON.stringify(unique) : '');
 }

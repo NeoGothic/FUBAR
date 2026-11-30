@@ -2,9 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DriveFile } from '../types';
 import {
+  CAREER_NOTES_PICKER_MIME_TYPES,
   extractGoogleAppIdFromClientId,
   mergeUniqueDriveFiles,
   normalizePickedDriveFiles,
+  selectPrimaryCareerNotesDoc,
 } from './googlePicker';
 import { DriveFolderAccessError, isDriveFolderAccessError } from './googleDrive';
 
@@ -119,5 +121,34 @@ describe('googlePicker & drive.file access helpers', () => {
     );
     // Primary metadata (with size) preserved for overlapping file-1
     assert.equal(merged[0].size, '204800');
+  });
+
+  it('selects the best primary Verified Career Notes target while keeping PDFs non-destructive', () => {
+    assert.equal(CAREER_NOTES_PICKER_MIME_TYPES.includes('application/vnd.google-apps.document'), true);
+    assert.equal(CAREER_NOTES_PICKER_MIME_TYPES.includes('application/json'), true);
+    assert.equal(CAREER_NOTES_PICKER_MIME_TYPES.includes('application/pdf'), true);
+
+    const exact = selectPrimaryCareerNotesDoc([
+      { id: 'notes-md', name: 'career-notes.md', mimeType: 'text/markdown' },
+      { id: 'other-doc', name: 'Interview Prep', mimeType: 'application/vnd.google-apps.document' },
+      { id: 'vcn-doc', name: 'Verified Career Notes', mimeType: 'application/vnd.google-apps.document' },
+    ]);
+    assert.equal(exact?.id, 'vcn-doc');
+
+    const fallbackDoc = selectPrimaryCareerNotesDoc([
+      { id: 'pdf-1', name: 'Certificates.pdf', mimeType: 'application/pdf' },
+      { id: 'doc-1', name: 'My Career Log', mimeType: 'application/vnd.google-apps.document' },
+    ]);
+    assert.equal(fallbackDoc?.id, 'doc-1');
+
+    const editableTxt = selectPrimaryCareerNotesDoc([
+      { id: 'json-1', name: 'career_history.json', mimeType: 'application/json' },
+    ]);
+    assert.equal(editableTxt?.id, 'json-1');
+
+    const pdfOnly = selectPrimaryCareerNotesDoc([
+      { id: 'pdf-only', name: 'Awards_Summary.pdf', mimeType: 'application/pdf' },
+    ]);
+    assert.equal(pdfOnly, null);
   });
 });

@@ -30,6 +30,7 @@ export interface WorkspaceFolders {
   notesFolderId: string;
   notesFolderName: string;
   careerNotesDocId: string;
+  careerNotesDocName?: string;
   careerNotesDocLink?: string;
 }
 
@@ -71,6 +72,7 @@ export interface AppSettings {
   folders: WorkspaceFolders | null;
   activeCvFileIds: string[];
   activeWritingFileIds: string[];
+  activeNotesFileIds: string[];
 }
 
 export interface JobInput {

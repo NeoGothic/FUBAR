@@ -22,7 +22,11 @@ import type {
   SpellingLocale,
 } from '../types';
 import { isDriveFolderAccessError } from '../services/googleDrive';
-import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
+import {
+  getFileBadgeLabel,
+  isSupportedCareerNotesFile,
+  isSupportedUploadFile,
+} from '../utils/fileParser';
 import { formatFileSize } from '../utils/folderName';
 import { FUBAR_ROOT_FOLDER_NAME } from '../utils/driveFolderId';
 import {
@@ -50,6 +54,7 @@ interface SettingsModalProps {
   connectionStatus: ConnectionStatus;
   cvFiles: DriveFile[];
   writingFiles: DriveFile[];
+  notesFiles: DriveFile[];
   scannedFubarFolders: DriveFile[];
   careerNotesContent: string;
   isSandbox: boolean;
@@ -58,6 +63,7 @@ interface SettingsModalProps {
   isOpeningPicker: boolean;
   isPickingCv: boolean;
   isPickingWriting: boolean;
+  isPickingNotes: boolean;
   isRefreshingModels: boolean;
   onClose: () => void;
   onSaveCredentialsAndLocale: (payload: {
@@ -73,10 +79,10 @@ interface SettingsModalProps {
   onSelectScannedRootFolder: (folderId: string) => Promise<string>;
   onSelectFolderWithPicker: () => Promise<string | null>;
   onManualRelinkFolders: (payload: ManualRelinkPayload) => Promise<string>;
-  onUploadFile: (files: FileList, bucket: 'cv' | 'writing') => Promise<void>;
-  onPickFilesFromDrive: (bucket: 'cv' | 'writing') => Promise<string | null>;
-  onToggleFile: (fileId: string, bucket: 'cv' | 'writing') => void;
-  onRequestDeleteFile: (file: DriveFile, bucket: 'cv' | 'writing') => void;
+  onUploadFile: (files: FileList, bucket: 'cv' | 'writing' | 'notes') => Promise<void>;
+  onPickFilesFromDrive: (bucket: 'cv' | 'writing' | 'notes') => Promise<string | null>;
+  onToggleFile: (fileId: string, bucket: 'cv' | 'writing' | 'notes') => void;
+  onRequestDeleteFile: (file: DriveFile, bucket: 'cv' | 'writing' | 'notes') => void;
   onRequestSaveNotes: (nextNotes: string) => void;
   onRecheckPermissions: () => Promise<void>;
   onSignOut: () => void;
@@ -90,6 +96,7 @@ export function SettingsModal({
   connectionStatus,
   cvFiles,
   writingFiles,
+  notesFiles,
   scannedFubarFolders,
   careerNotesContent,
   isSandbox,
@@ -98,6 +105,7 @@ export function SettingsModal({
   isOpeningPicker,
   isPickingCv,
   isPickingWriting,
+  isPickingNotes,
   isRefreshingModels,
   onClose,
   onSaveCredentialsAndLocale,
@@ -132,6 +140,7 @@ export function SettingsModal({
   const [localeInput, setLocaleInput] = useState<SpellingLocale>(settings.spellingLocale);
   const [banterInput, setBanterInput] = useState<boolean>(settings.includeBritishBanter);
   const [notesDraft, setNotesDraft] = useState(careerNotesContent);
+  const [showInlineNotesEditor, setShowInlineNotesEditor] = useState(false);
   const [localMsg, setLocalMsg] = useState<string | null>(null);
   const [voicePromptOpen, setVoicePromptOpen] = useState(false);
   const [geminiGuideOpen, setGeminiGuideOpen] = useState(false);
@@ -139,6 +148,7 @@ export function SettingsModal({
 
   const cvUploadRef = useRef<HTMLInputElement | null>(null);
   const writingUploadRef = useRef<HTMLInputElement | null>(null);
+  const notesUploadRef = useRef<HTMLInputElement | null>(null);
   const defaultClientId = getDefaultGoogleClientId();
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-site.github.io';
 
@@ -181,9 +191,10 @@ export function SettingsModal({
 
   if (!open) return null;
 
-  const handleFileUpload = async (files: FileList | null, bucket: 'cv' | 'writing') => {
+  const handleFileUpload = async (files: FileList | null, bucket: 'cv' | 'writing' | 'notes') => {
     if (!files || files.length === 0) return;
-    const invalid = Array.from(files).filter((f) => !isSupportedUploadFile(f));
+    const validator = bucket === 'notes' ? isSupportedCareerNotesFile : isSupportedUploadFile;
+    const invalid = Array.from(files).filter((f) => !validator(f));
     if (invalid.length > 0) {
       setLocalMsg(`Unsupported file format: ${invalid.map((f) => f.name).join(', ')}`);
       return;
@@ -192,7 +203,7 @@ export function SettingsModal({
     await onUploadFile(files, bucket);
   };
 
-  const handleLaunchFilePicker = async (bucket: 'cv' | 'writing') => {
+  const handleLaunchFilePicker = async (bucket: 'cv' | 'writing' | 'notes') => {
     setLocalMsg(null);
     try {
       const msg = await onPickFilesFromDrive(bucket);
@@ -301,6 +312,17 @@ export function SettingsModal({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <input
+            ref={notesUploadRef}
+            type="file"
+            multiple
+            accept=".pdf,.docx,.txt,.md,.json"
+            className="hidden"
+            onChange={(e) => {
+              void handleFileUpload(e.target.files, 'notes');
+              e.target.value = '';
+            }}
+          />
           {localMsg && (
             <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-800">
               {localMsg}
@@ -888,6 +910,165 @@ export function SettingsModal({
                   <WritingVoicePromptCallout onOpenPrompt={() => setVoicePromptOpen(true)} />
                 </div>
               </div>
+
+              {/* Career Notes File Management Card inside Drive Folders & Files */}
+              <div className="rounded-md border border-slate-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-950">
+                      Career Notes ({notesFiles.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Link an existing Verified Career Notes Google Doc or add .txt, .md, .json,
+                      .docx, or .pdf notes files.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="settings-pick-notes-btn"
+                      onClick={() => void handleLaunchFilePicker('notes')}
+                      disabled={isBusy || isPickingNotes}
+                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isPickingNotes ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Pick from Drive</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-upload-notes-btn"
+                      onClick={() => notesUploadRef.current?.click()}
+                      disabled={isBusy || isPickingNotes}
+                      className="inline-flex items-center gap-1.5 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Upload Notes File</span>
+                    </button>
+                    {settings.folders?.careerNotesDocLink && (
+                      <a
+                        href={settings.folders.careerNotesDocLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <span>Open in Google Docs</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {notesFiles.length === 0 ? (
+                    <p className="py-3 text-xs text-slate-500">
+                      No Career Notes files visible yet. Click Pick from Drive to grant access to
+                      your existing Verified Career Notes doc or upload a notes file.
+                    </p>
+                  ) : (
+                    notesFiles.map((file) => {
+                      const isPrimaryDoc = file.id === settings.folders?.careerNotesDocId;
+                      const active =
+                        settings.activeNotesFileIds.includes(file.id) || isPrimaryDoc;
+                      return (
+                        <div
+                          key={file.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                        >
+                          <label className="flex min-w-0 cursor-pointer items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={active}
+                              disabled={isPrimaryDoc}
+                              onChange={() => onToggleFile(file.id, 'notes')}
+                              className="h-4 w-4 rounded border-slate-300 text-accent-700 disabled:opacity-60"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-medium text-slate-900">
+                                {file.name}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {getFileBadgeLabel(file.mimeType, file.name)} ·{' '}
+                                {formatFileSize(file.size)}
+                              </p>
+                            </div>
+                          </label>
+                          <div className="flex items-center gap-2.5">
+                            {isPrimaryDoc ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Active / Synced</span>
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[11px] font-semibold whitespace-nowrap ${
+                                  active ? 'text-emerald-700' : 'text-slate-400'
+                                }`}
+                              >
+                                {active ? 'Active' : 'Inactive'}
+                              </span>
+                            )}
+                            {!isPrimaryDoc && (
+                              <button
+                                type="button"
+                                onClick={() => onRequestDeleteFile(file, 'notes')}
+                                aria-label={`Remove ${file.name}`}
+                                className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Inline Editor Toggle inside Drive Folders & Files */}
+                <div className="border-t border-slate-100 pt-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-600">
+                      Synced Doc:{' '}
+                      <strong className="text-slate-900">
+                        {settings.folders?.careerNotesDocName || 'Verified Career Notes'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowInlineNotesEditor((prev) => !prev)}
+                      className="text-xs font-semibold text-accent-700 hover:underline whitespace-nowrap"
+                    >
+                      {showInlineNotesEditor ? 'Hide Inline Editor' : 'View / Edit Notes Inline'}
+                    </button>
+                  </div>
+                  {showInlineNotesEditor && (
+                    <div className="space-y-2">
+                      <textarea
+                        rows={6}
+                        aria-label="Inline Verified Career Notes editor"
+                        value={notesDraft}
+                        onChange={(e) => setNotesDraft(e.target.value)}
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs leading-relaxed text-slate-900 focus:border-accent-700 focus:outline-none"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={isBusy || notesDraft.trim() === careerNotesContent.trim()}
+                          onClick={() => onRequestSaveNotes(notesDraft)}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-accent-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-800 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Save to Verified Career Notes</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -896,23 +1077,49 @@ export function SettingsModal({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-950">
-                    Verified Career Notes Google Doc
+                    {settings.folders?.careerNotesDocName || 'Verified Career Notes'} (Active /
+                    Synced)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Edit your confirmed facts here or open the document directly in Google Docs.
+                    Edit your confirmed facts here, pick an existing Google Doc via Drive Picker,
+                    or open the document directly in Google Docs.
                   </p>
                 </div>
-                {settings.folders?.careerNotesDocLink && (
-                  <a
-                    href={settings.folders.careerNotesDocLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50"
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleLaunchFilePicker('notes')}
+                    disabled={isBusy || isPickingNotes}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50 disabled:opacity-50"
                   >
-                    <span>Open in Google Docs</span>
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  </a>
-                )}
+                    {isPickingNotes ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>Pick from Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => notesUploadRef.current?.click()}
+                    disabled={isBusy || isPickingNotes}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Upload Notes File</span>
+                  </button>
+                  {settings.folders?.careerNotesDocLink && (
+                    <a
+                      href={settings.folders.careerNotesDocLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-accent-700 hover:bg-slate-50"
+                    >
+                      <span>Open in Google Docs</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
               </div>
 
               <textarea

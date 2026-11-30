@@ -24,6 +24,7 @@ import {
   loadPickedFileIds,
   loadSettings,
   saveActiveCvFileIds,
+  saveActiveNotesFileIds,
   saveActiveWritingFileIds,
   saveApplicationRecord,
   saveGeminiApiKey,
@@ -78,9 +79,11 @@ import {
   uploadFileToFolder,
 } from './services/googleDrive';
 import {
+  CAREER_NOTES_PICKER_MIME_TYPES,
   mergeUniqueDriveFiles,
   openGoogleDriveFilePicker,
   openGoogleDriveFolderPicker,
+  selectPrimaryCareerNotesDoc,
 } from './services/googlePicker';
 import {
   fetchAvailableGeminiModels,
@@ -98,6 +101,7 @@ import {
   SANDBOX_FOLDERS,
   SANDBOX_GEMINI_MODELS,
   SANDBOX_INITIAL_CAREER_NOTES,
+  SANDBOX_NOTES_FILES,
   SANDBOX_SAMPLE_JOB,
   SANDBOX_USER,
   SANDBOX_WRITING_FILES,
@@ -161,6 +165,7 @@ export default function App() {
   // Drive Vault state
   const [cvFiles, setCvFiles] = useState<DriveFile[]>([]);
   const [writingFiles, setWritingFiles] = useState<DriveFile[]>([]);
+  const [notesFiles, setNotesFiles] = useState<DriveFile[]>([]);
   const [scannedFubarFolders, setScannedFubarFolders] = useState<DriveFile[]>([]);
   const [careerNotesContent, setCareerNotesContent] = useState('');
   const [applicationHistory, setApplicationHistory] = useState<ApplicationRecord[]>(() =>
@@ -191,10 +196,13 @@ export default function App() {
   const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
   const [isScanningFolders, setIsScanningFolders] = useState(false);
   const [isOpeningPicker, setIsOpeningPicker] = useState(false);
-  const [pickingFilesBucket, setPickingFilesBucket] = useState<'cv' | 'writing' | null>(null);
+  const [pickingFilesBucket, setPickingFilesBucket] = useState<'cv' | 'writing' | 'notes' | null>(
+    null
+  );
   const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
   const [isUploadingCv, setIsUploadingCv] = useState(false);
   const [isUploadingWriting, setIsUploadingWriting] = useState(false);
+  const [isUploadingNotes, setIsUploadingNotes] = useState(false);
   const [isLoadingNotes, setIsLoadingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
@@ -286,15 +294,24 @@ export default function App() {
       setIsRefreshingDrive(true);
       setIsLoadingNotes(true);
       try {
-        const [listedCv, listedWriting, notesText, matchingFubarDirs] = await Promise.all([
+        const [
+          listedCv,
+          listedWriting,
+          listedNotes,
+          primaryNotesMeta,
+          notesText,
+          matchingFubarDirs,
+        ] = await Promise.all([
           listFolderFiles(token, folders.cvFolderId),
           listFolderFiles(token, folders.writingFolderId),
+          listFolderFiles(token, folders.notesFolderId).catch(() => []),
+          getDriveFileMetadata(token, folders.careerNotesDocId),
           readCareerNotesDoc(token, folders.careerNotesDocId).catch(() => ''),
           findFubarRootFolders(token).catch(() => []),
         ]);
 
         const hydrateRememberedPicked = async (
-          bucket: 'cv' | 'writing',
+          bucket: 'cv' | 'writing' | 'notes',
           listed: DriveFile[]
         ): Promise<DriveFile[]> => {
           const rememberedIds = loadPickedFileIds(bucket);
@@ -323,13 +340,30 @@ export default function App() {
           return mergeUniqueDriveFiles(listed, validExtras);
         };
 
-        const [allCv, allWriting] = await Promise.all([
+        const baseNotesList = primaryNotesMeta
+          ? mergeUniqueDriveFiles([primaryNotesMeta], listedNotes)
+          : listedNotes;
+
+        const [allCv, allWriting, allNotes] = await Promise.all([
           hydrateRememberedPicked('cv', listedCv),
           hydrateRememberedPicked('writing', listedWriting),
+          hydrateRememberedPicked('notes', baseNotesList),
         ]);
+
+        const syncedFolders: WorkspaceFolders = primaryNotesMeta
+          ? {
+              ...folders,
+              careerNotesDocName: primaryNotesMeta.name || folders.careerNotesDocName,
+              careerNotesDocLink:
+                primaryNotesMeta.webViewLink ||
+                folders.careerNotesDocLink ||
+                `https://docs.google.com/document/d/${primaryNotesMeta.id}/edit`,
+            }
+          : folders;
 
         setCvFiles(allCv);
         setWritingFiles(allWriting);
+        setNotesFiles(allNotes);
         setCareerNotesContent(notesText);
         setScannedFubarFolders(matchingFubarDirs);
 
@@ -346,14 +380,29 @@ export default function App() {
           const nextWritingIds =
             validWritingIds.length > 0 ? validWritingIds : allWriting.map((f) => f.id);
 
+          const validNotesIds = prev.activeNotesFileIds.filter((id) =>
+            allNotes.some((f) => f.id === id)
+          );
+          const nextNotesIds = Array.from(
+            new Set([
+              ...(validNotesIds.length > 0 ? validNotesIds : allNotes.map((f) => f.id)),
+              ...(allNotes.some((f) => f.id === syncedFolders.careerNotesDocId)
+                ? [syncedFolders.careerNotesDocId]
+                : []),
+            ])
+          );
+
           saveActiveCvFileIds(nextCvIds);
           saveActiveWritingFileIds(nextWritingIds);
+          saveActiveNotesFileIds(nextNotesIds);
+          saveWorkspaceFolders(syncedFolders);
           return {
             ...prev,
-            folders,
-            rootFolderName: folders.rootFolderName,
+            folders: syncedFolders,
+            rootFolderName: syncedFolders.rootFolderName,
             activeCvFileIds: nextCvIds,
             activeWritingFileIds: nextWritingIds,
+            activeNotesFileIds: nextNotesIds,
           };
         });
       } finally {
@@ -420,9 +469,11 @@ export default function App() {
       folders: SANDBOX_FOLDERS,
       activeCvFileIds: SANDBOX_CV_FILES.map((f) => f.id),
       activeWritingFileIds: SANDBOX_WRITING_FILES.map((f) => f.id),
+      activeNotesFileIds: SANDBOX_NOTES_FILES.map((f) => f.id),
     }));
     setCvFiles(SANDBOX_CV_FILES);
     setWritingFiles(SANDBOX_WRITING_FILES);
+    setNotesFiles(SANDBOX_NOTES_FILES);
     setScannedFubarFolders([]);
     setCareerNotesContent(SANDBOX_INITIAL_CAREER_NOTES);
     setStage('workspace');
@@ -956,13 +1007,21 @@ export default function App() {
     }
   };
 
-  const handleUploadFiles = async (files: FileList, bucket: 'cv' | 'writing') => {
+  const handleUploadFiles = async (files: FileList, bucket: 'cv' | 'writing' | 'notes') => {
     setErrorBanner(null);
     const list = Array.from(files);
     if (list.length === 0) return;
 
+    const bucketLabel =
+      bucket === 'cv'
+        ? 'Current CV'
+        : bucket === 'writing'
+          ? 'Writing Examples'
+          : 'Career Notes';
+
     if (bucket === 'cv') setIsUploadingCv(true);
-    else setIsUploadingWriting(true);
+    else if (bucket === 'writing') setIsUploadingWriting(true);
+    else setIsUploadingNotes(true);
 
     try {
       if (isSandbox) {
@@ -986,14 +1045,22 @@ export default function App() {
             ...prev,
             activeCvFileIds: [...prev.activeCvFileIds, ...added.map((a) => a.id)],
           }));
-        } else {
+        } else if (bucket === 'writing') {
           setWritingFiles((prev) => [...added, ...prev]);
           setSettings((prev) => ({
             ...prev,
             activeWritingFileIds: [...prev.activeWritingFileIds, ...added.map((a) => a.id)],
           }));
+        } else {
+          setNotesFiles((prev) => mergeUniqueDriveFiles(prev, added));
+          setSettings((prev) => ({
+            ...prev,
+            activeNotesFileIds: Array.from(
+              new Set([...prev.activeNotesFileIds, ...added.map((a) => a.id)])
+            ),
+          }));
         }
-        setSuccessBanner(`Added ${added.length} file(s) to ${bucket === 'cv' ? 'Current CV' : 'Writing Examples'}.`);
+        setSuccessBanner(`Added ${added.length} file(s) to ${bucketLabel}.`);
         return;
       }
 
@@ -1002,7 +1069,11 @@ export default function App() {
       }
 
       const targetFolderId =
-        bucket === 'cv' ? settings.folders.cvFolderId : settings.folders.writingFolderId;
+        bucket === 'cv'
+          ? settings.folders.cvFolderId
+          : bucket === 'writing'
+            ? settings.folders.writingFolderId
+            : settings.folders.notesFolderId;
 
       const uploaded: DriveFile[] = [];
       for (const file of list) {
@@ -1017,7 +1088,7 @@ export default function App() {
           saveActiveCvFileIds(next);
           return { ...prev, activeCvFileIds: next };
         });
-      } else {
+      } else if (bucket === 'writing') {
         setWritingFiles((prev) => [...uploaded, ...prev]);
         setSettings((prev) => {
           const next = Array.from(
@@ -1026,26 +1097,37 @@ export default function App() {
           saveActiveWritingFileIds(next);
           return { ...prev, activeWritingFileIds: next };
         });
+      } else {
+        setNotesFiles((prev) => mergeUniqueDriveFiles(prev, uploaded));
+        setSettings((prev) => {
+          const next = Array.from(
+            new Set([...prev.activeNotesFileIds, ...uploaded.map((u) => u.id)])
+          );
+          saveActiveNotesFileIds(next);
+          return { ...prev, activeNotesFileIds: next };
+        });
       }
-      setSuccessBanner(
-        `Uploaded ${uploaded.length} file(s) to Google Drive (${
-          bucket === 'cv' ? 'Current CV' : 'Writing Examples'
-        }).`
-      );
+      setSuccessBanner(`Uploaded ${uploaded.length} file(s) to Google Drive (${bucketLabel}).`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'File upload failed.');
     } finally {
       if (bucket === 'cv') setIsUploadingCv(false);
-      else setIsUploadingWriting(false);
+      else if (bucket === 'writing') setIsUploadingWriting(false);
+      else setIsUploadingNotes(false);
     }
   };
 
   const handlePickFilesFromDrive = async (
-    bucket: 'cv' | 'writing'
+    bucket: 'cv' | 'writing' | 'notes'
   ): Promise<string | null> => {
     setErrorBanner(null);
     setSuccessBanner(null);
-    const bucketLabel = bucket === 'cv' ? 'Current CV' : 'Writing Examples';
+    const bucketLabel =
+      bucket === 'cv'
+        ? 'Current CV'
+        : bucket === 'writing'
+          ? 'Writing Examples'
+          : 'Career Notes';
 
     if (isSandbox) {
       setPickingFilesBucket(bucket);
@@ -1062,16 +1144,26 @@ export default function App() {
                 localContent:
                   'Pre-existing CV authorised via Google Picker (Local Preview).',
               }
-            : {
-                id: `sandbox-picked-writing-${Date.now()}`,
-                name: 'Existing_Cover_Letter_Sample.docx',
-                mimeType:
-                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                size: '38912',
-                modifiedTime: new Date().toISOString(),
-                localContent:
-                  'Pre-existing writing sample authorised via Google Picker (Local Preview).',
-              };
+            : bucket === 'writing'
+              ? {
+                  id: `sandbox-picked-writing-${Date.now()}`,
+                  name: 'Existing_Cover_Letter_Sample.docx',
+                  mimeType:
+                    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  size: '38912',
+                  modifiedTime: new Date().toISOString(),
+                  localContent:
+                    'Pre-existing writing sample authorised via Google Picker (Local Preview).',
+                }
+              : {
+                  id: `sandbox-picked-notes-${Date.now()}`,
+                  name: 'Verified Career Notes (Existing)',
+                  mimeType: 'application/vnd.google-apps.document',
+                  modifiedTime: new Date().toISOString(),
+                  webViewLink: 'https://docs.google.com',
+                  localContent:
+                    'Verified Career Notes\n- Led £1.2M hybrid cloud migration across 6 UK sites in 2025.',
+                };
 
         if (bucket === 'cv') {
           setCvFiles((prev) => mergeUniqueDriveFiles([pickedFile], prev));
@@ -1079,7 +1171,7 @@ export default function App() {
             ...prev,
             activeCvFileIds: Array.from(new Set([...prev.activeCvFileIds, pickedFile.id])),
           }));
-        } else {
+        } else if (bucket === 'writing') {
           setWritingFiles((prev) => mergeUniqueDriveFiles([pickedFile], prev));
           setSettings((prev) => ({
             ...prev,
@@ -1087,6 +1179,23 @@ export default function App() {
               new Set([...prev.activeWritingFileIds, pickedFile.id])
             ),
           }));
+        } else {
+          setNotesFiles((prev) => mergeUniqueDriveFiles([pickedFile], prev));
+          setSettings((prev) => ({
+            ...prev,
+            folders: prev.folders
+              ? {
+                  ...prev.folders,
+                  careerNotesDocId: pickedFile.id,
+                  careerNotesDocName: pickedFile.name,
+                  careerNotesDocLink: pickedFile.webViewLink || prev.folders.careerNotesDocLink,
+                }
+              : prev.folders,
+            activeNotesFileIds: Array.from(new Set([...prev.activeNotesFileIds, pickedFile.id])),
+          }));
+          if (pickedFile.localContent) {
+            setCareerNotesContent(pickedFile.localContent);
+          }
         }
 
         const msg = `Authorised "${pickedFile.name}" via Google Picker (Local Preview) and activated it in ${bucketLabel}.`;
@@ -1104,8 +1213,18 @@ export default function App() {
     }
 
     const folders = settingsRef.current.folders;
-    const targetFolderId = bucket === 'cv' ? folders.cvFolderId : folders.writingFolderId;
-    const targetFolderName = bucket === 'cv' ? folders.cvFolderName : folders.writingFolderName;
+    const targetFolderId =
+      bucket === 'cv'
+        ? folders.cvFolderId
+        : bucket === 'writing'
+          ? folders.writingFolderId
+          : folders.notesFolderId;
+    const targetFolderName =
+      bucket === 'cv'
+        ? folders.cvFolderName
+        : bucket === 'writing'
+          ? folders.writingFolderName
+          : folders.notesFolderName;
 
     setPickingFilesBucket(bucket);
     try {
@@ -1114,6 +1233,7 @@ export default function App() {
         clientId: settingsRef.current.googleClientId,
         parentFolderId: targetFolderId,
         parentFolderLabel: targetFolderName,
+        mimeTypes: bucket === 'notes' ? CAREER_NOTES_PICKER_MIME_TYPES : undefined,
         title: `Pick Existing ${bucketLabel} Files from Google Drive`,
       });
 
@@ -1155,7 +1275,7 @@ export default function App() {
           saveActiveCvFileIds(next);
           return { ...prev, activeCvFileIds: next };
         });
-      } else {
+      } else if (bucket === 'writing') {
         setWritingFiles((prev) =>
           mergeUniqueDriveFiles(listedInFolder, mergeUniqueDriveFiles(pickedMetaList, prev))
         );
@@ -1164,6 +1284,62 @@ export default function App() {
           saveActiveWritingFileIds(next);
           return { ...prev, activeWritingFileIds: next };
         });
+      } else {
+        const primaryNotesDoc = selectPrimaryCareerNotesDoc(pickedMetaList);
+        let updatedFolders = folders;
+
+        if (primaryNotesDoc) {
+          updatedFolders = {
+            ...folders,
+            careerNotesDocId: primaryNotesDoc.id,
+            careerNotesDocName: primaryNotesDoc.name,
+            careerNotesDocLink:
+              primaryNotesDoc.webViewLink ||
+              `https://docs.google.com/document/d/${primaryNotesDoc.id}/edit`,
+          };
+          saveWorkspaceFolders(updatedFolders);
+
+          // Immediately load the newly bound Verified Career Notes document contents
+          setIsLoadingNotes(true);
+          try {
+            const loadedText = await readCareerNotesDoc(
+              accessToken,
+              primaryNotesDoc.id,
+              primaryNotesDoc.mimeType
+            );
+            setCareerNotesContent(loadedText);
+          } finally {
+            setIsLoadingNotes(false);
+          }
+        }
+
+        setNotesFiles((prev) =>
+          mergeUniqueDriveFiles(
+            primaryNotesDoc ? [primaryNotesDoc] : [],
+            mergeUniqueDriveFiles(listedInFolder, mergeUniqueDriveFiles(pickedMetaList, prev))
+          )
+        );
+        setSettings((prev) => {
+          const next = Array.from(
+            new Set([
+              ...prev.activeNotesFileIds,
+              ...newlyPickedIds,
+              updatedFolders.careerNotesDocId,
+            ])
+          );
+          saveActiveNotesFileIds(next);
+          return {
+            ...prev,
+            folders: updatedFolders,
+            activeNotesFileIds: next,
+          };
+        });
+
+        const msg = primaryNotesDoc
+          ? `Linked "${primaryNotesDoc.name}" as your active Verified Career Notes document and loaded its contents (${pickedMetaList.length} file(s) authorised).`
+          : `Granted Drive access to ${pickedMetaList.length} file(s) in Career Notes and activated them for Fact & Gap Audits.`;
+        setSuccessBanner(msg);
+        return msg;
       }
 
       const msg = `Granted Drive access to ${pickedMetaList.length} file(s) in ${bucketLabel} and activated them.`;
@@ -1179,7 +1355,7 @@ export default function App() {
     }
   };
 
-  const handleToggleFile = (fileId: string, bucket: 'cv' | 'writing') => {
+  const handleToggleFile = (fileId: string, bucket: 'cv' | 'writing' | 'notes') => {
     setSettings((prev) => {
       if (bucket === 'cv') {
         const next = prev.activeCvFileIds.includes(fileId)
@@ -1188,16 +1364,26 @@ export default function App() {
         saveActiveCvFileIds(next);
         return { ...prev, activeCvFileIds: next };
       }
-      const next = prev.activeWritingFileIds.includes(fileId)
-        ? prev.activeWritingFileIds.filter((id) => id !== fileId)
-        : [...prev.activeWritingFileIds, fileId];
-      saveActiveWritingFileIds(next);
-      return { ...prev, activeWritingFileIds: next };
+      if (bucket === 'writing') {
+        const next = prev.activeWritingFileIds.includes(fileId)
+          ? prev.activeWritingFileIds.filter((id) => id !== fileId)
+          : [...prev.activeWritingFileIds, fileId];
+        saveActiveWritingFileIds(next);
+        return { ...prev, activeWritingFileIds: next };
+      }
+      if (fileId === prev.folders?.careerNotesDocId) {
+        return prev;
+      }
+      const next = prev.activeNotesFileIds.includes(fileId)
+        ? prev.activeNotesFileIds.filter((id) => id !== fileId)
+        : [...prev.activeNotesFileIds, fileId];
+      saveActiveNotesFileIds(next);
+      return { ...prev, activeNotesFileIds: next };
     });
   };
 
   // Explicit user confirmation before removing a file from Google Drive
-  const handleRequestDeleteFile = (file: DriveFile, bucket: 'cv' | 'writing') => {
+  const handleRequestDeleteFile = (file: DriveFile, bucket: 'cv' | 'writing' | 'notes') => {
     setPendingConfirm({
       title: `Remove "${file.name}" from Google Drive?`,
       description: isSandbox
@@ -1221,12 +1407,19 @@ export default function App() {
             saveActiveCvFileIds(next);
             return { ...prev, activeCvFileIds: next };
           });
-        } else {
+        } else if (bucket === 'writing') {
           setWritingFiles((prev) => prev.filter((f) => f.id !== file.id));
           setSettings((prev) => {
             const next = prev.activeWritingFileIds.filter((id) => id !== file.id);
             saveActiveWritingFileIds(next);
             return { ...prev, activeWritingFileIds: next };
+          });
+        } else {
+          setNotesFiles((prev) => prev.filter((f) => f.id !== file.id));
+          setSettings((prev) => {
+            const next = prev.activeNotesFileIds.filter((id) => id !== file.id);
+            saveActiveNotesFileIds(next);
+            return { ...prev, activeNotesFileIds: next };
           });
         }
         setSuccessBanner(`Removed "${file.name}".`);
@@ -1236,17 +1429,26 @@ export default function App() {
 
   // Explicit user confirmation before overwriting Verified Career Notes manually
   const handleRequestSaveCareerNotes = (nextNotes: string) => {
+    const primaryNotesFile = notesFiles.find(
+      (f) => f.id === settings.folders?.careerNotesDocId
+    );
     setPendingConfirm({
       title: 'Update Verified Career Notes in Google Drive?',
-      description:
-        'Your edits will replace the current contents of the "Verified Career Notes" Google Doc inside your Career Notes folder.',
+      description: `Your edits will replace the current contents of "${
+        settings.folders?.careerNotesDocName || 'Verified Career Notes'
+      }" inside your Career Notes folder.`,
       confirmLabel: 'Save Changes',
       destructive: false,
       action: async () => {
         setIsSavingNotes(true);
         try {
           if (!isSandbox && accessToken && settings.folders) {
-            await updateCareerNotesDoc(accessToken, settings.folders.careerNotesDocId, nextNotes);
+            await updateCareerNotesDoc(
+              accessToken,
+              settings.folders.careerNotesDocId,
+              nextNotes,
+              primaryNotesFile?.mimeType
+            );
           }
           setCareerNotesContent(nextNotes);
           setSuccessBanner('Saved edits to Verified Career Notes.');
@@ -1389,19 +1591,36 @@ export default function App() {
           throw new Error('Google Drive or Gemini API connection is missing.');
         }
 
-        // Stage 0: Connecting to Google Drive (fetching active files & Career Notes)
+        // Stage 0: Connecting to Google Drive (fetching active files & all active Career Notes files)
+        const primaryNotesFile = notesFiles.find(
+          (f) => f.id === settings.folders!.careerNotesDocId
+        );
+        const extraActiveNotesFiles = notesFiles.filter(
+          (f) =>
+            settings.activeNotesFileIds.includes(f.id) &&
+            f.id !== settings.folders!.careerNotesDocId
+        );
+
         const cvReadsPromise = Promise.all(
           activeCvs.map((f) => readDriveSourceDocument(accessToken, f))
         );
         const notesReadPromise = readCareerNotesDoc(
           accessToken,
-          settings.folders.careerNotesDocId
+          settings.folders.careerNotesDocId,
+          primaryNotesFile?.mimeType
         ).catch(() => careerNotesContent);
+        const extraNotesReadsPromise = Promise.all(
+          extraActiveNotesFiles.map((f) => readDriveSourceDocument(accessToken, f))
+        );
 
         // Stage 1: Reading Current CV & Career Notes (parsing document structure & verified history)
         await wait(160);
         advanceProcessStage(1);
-        const [parsedCvs, freshNotes] = await Promise.all([cvReadsPromise, notesReadPromise]);
+        const [parsedCvs, freshNotes, parsedExtraNotes] = await Promise.all([
+          cvReadsPromise,
+          notesReadPromise,
+          extraNotesReadsPromise,
+        ]);
         setCareerNotesContent(freshNotes);
 
         // Stage 2 -> 3 -> 4: Reading Target Job Description -> Auditing Timeline -> Comparing Documents & Keywords
@@ -1416,6 +1635,7 @@ export default function App() {
           availableModels: connectionStatus.availableGeminiModels,
           cvDocs: parsedCvs,
           careerNotesText: freshNotes,
+          careerNotesDocs: parsedExtraNotes,
           jobInput,
           spellingLocale: settings.spellingLocale,
           onModelResolved: handleModelResolved,
@@ -1498,6 +1718,9 @@ export default function App() {
 
     try {
       // 1. Append confirmed clarifications into Verified Career Notes
+      const primaryNotesFile = notesFiles.find(
+        (f) => f.id === settings.folders?.careerNotesDocId
+      );
       let updatedNotes = careerNotesContent;
       if (confirmedAnswers.length > 0) {
         updatedNotes = formatCareerNotesAppend(confirmedAnswers, careerNotesContent, folderName);
@@ -1505,7 +1728,8 @@ export default function App() {
           await updateCareerNotesDoc(
             accessToken,
             settings.folders.careerNotesDocId,
-            updatedNotes
+            updatedNotes,
+            primaryNotesFile?.mimeType
           );
         }
         setCareerNotesContent(updatedNotes);
@@ -1539,17 +1763,26 @@ export default function App() {
           throw new Error('Google Drive or Gemini API connection is missing.');
         }
 
-        // Stage 0: Analysing Writing Examples & source CV files from Drive
+        // Stage 0: Analysing Writing Examples, Career Notes, & source CV files from Drive
         const activeCvs = cvFiles.filter((f) => settings.activeCvFileIds.includes(f.id));
         const activeWriting = writingFiles.filter((f) =>
           settings.activeWritingFileIds.includes(f.id)
         );
+        const extraActiveNotesFiles = notesFiles.filter(
+          (f) =>
+            settings.activeNotesFileIds.includes(f.id) &&
+            f.id !== settings.folders?.careerNotesDocId
+        );
 
-        const [parsedCvs, parsedWriting]: [ParsedSourceDocument[], ParsedSourceDocument[]] =
-          await Promise.all([
-            Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
-            Promise.all(activeWriting.map((f) => readDriveSourceDocument(accessToken, f))),
-          ]);
+        const [parsedCvs, parsedWriting, parsedExtraNotes]: [
+          ParsedSourceDocument[],
+          ParsedSourceDocument[],
+          ParsedSourceDocument[],
+        ] = await Promise.all([
+          Promise.all(activeCvs.map((f) => readDriveSourceDocument(accessToken, f))),
+          Promise.all(activeWriting.map((f) => readDriveSourceDocument(accessToken, f))),
+          Promise.all(extraActiveNotesFiles.map((f) => readDriveSourceDocument(accessToken, f))),
+        ]);
 
         // Stage 1 -> 2 -> 3: Mapping ATS Keywords -> Drafting Tailored CV -> Writing Human Cover Letter
         advanceProcessStage(1);
@@ -1564,6 +1797,7 @@ export default function App() {
           cvDocs: parsedCvs,
           writingExampleDocs: parsedWriting,
           careerNotesText: updatedNotes,
+          careerNotesDocs: parsedExtraNotes,
           confirmedAnswers,
           skippedQuestions,
           initialCompatibility: auditResult.compatibility,
@@ -1960,14 +2194,20 @@ export default function App() {
                 folders={settings.folders}
                 cvFiles={cvFiles}
                 writingFiles={writingFiles}
+                notesFiles={notesFiles}
                 activeCvIds={settings.activeCvFileIds}
                 activeWritingIds={settings.activeWritingFileIds}
+                activeNotesIds={settings.activeNotesFileIds}
+                careerNotesContent={careerNotesContent}
                 applicationHistory={applicationHistory}
                 isRefreshing={isRefreshingDrive}
                 isUploadingCv={isUploadingCv}
                 isUploadingWriting={isUploadingWriting}
+                isUploadingNotes={isUploadingNotes}
                 isPickingCv={pickingFilesBucket === 'cv'}
                 isPickingWriting={pickingFilesBucket === 'writing'}
+                isPickingNotes={pickingFilesBucket === 'notes'}
+                isSavingNotes={isSavingNotes}
                 onRefresh={async () => {
                   if (!isSandbox && accessToken && settings.folders) {
                     await hydrateDriveFolderData(accessToken, settings.folders);
@@ -1975,6 +2215,7 @@ export default function App() {
                 }}
                 onUploadCv={(files) => handleUploadFiles(files, 'cv')}
                 onUploadWriting={(files) => handleUploadFiles(files, 'writing')}
+                onUploadNotes={(files) => handleUploadFiles(files, 'notes')}
                 onPickCvFromDrive={async () => {
                   try {
                     await handlePickFilesFromDrive('cv');
@@ -1989,8 +2230,17 @@ export default function App() {
                     // Error banner already updated in handler
                   }
                 }}
+                onPickNotesFromDrive={async () => {
+                  try {
+                    await handlePickFilesFromDrive('notes');
+                  } catch {
+                    // Error banner already updated in handler
+                  }
+                }}
                 onToggleCv={(id) => handleToggleFile(id, 'cv')}
                 onToggleWriting={(id) => handleToggleFile(id, 'writing')}
+                onToggleNotes={(id) => handleToggleFile(id, 'notes')}
+                onRequestSaveNotes={handleRequestSaveCareerNotes}
                 onRequestDeleteFile={handleRequestDeleteFile}
               />
             )}
@@ -1998,23 +2248,28 @@ export default function App() {
             {activeView === 'notes' && (
               <CareerNotesView
                 folders={settings.folders}
+                notesFiles={notesFiles}
+                activeNotesIds={settings.activeNotesFileIds}
                 notesContent={careerNotesContent}
                 isLoading={isLoadingNotes}
                 isSaving={isSavingNotes}
+                isUploadingNotes={isUploadingNotes}
+                isPickingNotes={pickingFilesBucket === 'notes'}
                 onRefreshNotes={async () => {
                   if (!isSandbox && accessToken && settings.folders) {
-                    setIsLoadingNotes(true);
-                    try {
-                      const text = await readCareerNotesDoc(
-                        accessToken,
-                        settings.folders.careerNotesDocId
-                      );
-                      setCareerNotesContent(text);
-                    } finally {
-                      setIsLoadingNotes(false);
-                    }
+                    await hydrateDriveFolderData(accessToken, settings.folders);
                   }
                 }}
+                onUploadNotes={(files) => handleUploadFiles(files, 'notes')}
+                onPickNotesFromDrive={async () => {
+                  try {
+                    await handlePickFilesFromDrive('notes');
+                  } catch {
+                    // Error banner already updated in handler
+                  }
+                }}
+                onToggleNotesFile={(id) => handleToggleFile(id, 'notes')}
+                onRequestDeleteNotesFile={(file) => handleRequestDeleteFile(file, 'notes')}
                 onRequestSaveNotes={handleRequestSaveCareerNotes}
               />
             )}
@@ -2084,6 +2339,7 @@ export default function App() {
         connectionStatus={connectionStatus}
         cvFiles={cvFiles}
         writingFiles={writingFiles}
+        notesFiles={notesFiles}
         scannedFubarFolders={scannedFubarFolders}
         careerNotesContent={careerNotesContent}
         isSandbox={isSandbox}
@@ -2092,12 +2348,14 @@ export default function App() {
           isSettingUpFolders ||
           isUploadingCv ||
           isUploadingWriting ||
+          isUploadingNotes ||
           isSavingNotes
         }
         isScanningFolders={isScanningFolders}
         isOpeningPicker={isOpeningPicker}
         isPickingCv={pickingFilesBucket === 'cv'}
         isPickingWriting={pickingFilesBucket === 'writing'}
+        isPickingNotes={pickingFilesBucket === 'notes'}
         isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}

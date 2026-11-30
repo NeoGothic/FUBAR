@@ -546,6 +546,7 @@ export async function bindWorkspaceToRootFolder(
     notesFolderId: notesFolder.id,
     notesFolderName: notesFolder.name,
     careerNotesDocId: careerNotesDoc.id,
+    careerNotesDocName: careerNotesDoc.name || CAREER_NOTES_TITLE,
     careerNotesDocLink:
       careerNotesDoc.webViewLink ||
       `https://docs.google.com/document/d/${careerNotesDoc.id}/edit`,
@@ -800,11 +801,23 @@ export async function deleteDriveFile(
 
 export async function readCareerNotesDoc(
   accessToken: string,
-  docId: string
+  docId: string,
+  mimeType?: string
 ): Promise<string> {
+  const resolvedMime =
+    mimeType || (await getDriveFileMetadata(accessToken, docId))?.mimeType || GOOGLE_DOC_MIME;
+
+  if (resolvedMime === GOOGLE_DOC_MIME) {
+    const res = await driveFetch(
+      accessToken,
+      `${DRIVE_API}/files/${encodeURIComponent(docId)}/export?mimeType=text/plain`
+    );
+    return (await res.text()).replace(/^\uFEFF/, '').trim();
+  }
+
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files/${encodeURIComponent(docId)}/export?mimeType=text/plain`
+    `${DRIVE_API}/files/${encodeURIComponent(docId)}?alt=media`
   );
   return (await res.text()).replace(/^\uFEFF/, '').trim();
 }
@@ -812,18 +825,40 @@ export async function readCareerNotesDoc(
 export async function updateCareerNotesDoc(
   accessToken: string,
   docId: string,
-  plainTextContent: string
+  plainTextContent: string,
+  mimeType?: string
 ): Promise<void> {
-  const html = careerNotesTextToHtml(plainTextContent);
+  const resolvedMime =
+    mimeType || (await getDriveFileMetadata(accessToken, docId))?.mimeType || GOOGLE_DOC_MIME;
+
+  if (resolvedMime === GOOGLE_DOC_MIME) {
+    const html = careerNotesTextToHtml(plainTextContent);
+    await driveFetch(
+      accessToken,
+      `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(docId)}?uploadType=media`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'text/html; charset=UTF-8',
+        },
+        body: html,
+      }
+    );
+    return;
+  }
+
   await driveFetch(
     accessToken,
     `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(docId)}?uploadType=media`,
     {
       method: 'PATCH',
       headers: {
-        'Content-Type': 'text/html; charset=UTF-8',
+        'Content-Type':
+          resolvedMime === 'application/json'
+            ? 'application/json; charset=UTF-8'
+            : 'text/plain; charset=UTF-8',
       },
-      body: html,
+      body: plainTextContent,
     }
   );
 }

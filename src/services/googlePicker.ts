@@ -94,6 +94,57 @@ function getGooglePickerNamespace(): GooglePickerNamespace | undefined {
 
 const GAPI_SCRIPT_SRC = 'https://apis.google.com/js/api.js';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
+
+export const CAREER_NOTES_PICKER_MIME_TYPES = [
+  GOOGLE_DOC_MIME,
+  'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'application/json',
+  'application/pdf',
+].join(',');
+
+function isEditableTextNotesFile(file: Pick<DriveFile, 'name' | 'mimeType'>): boolean {
+  const lower = file.name.trim().toLowerCase();
+  return (
+    file.mimeType === 'text/plain' ||
+    file.mimeType === 'text/markdown' ||
+    file.mimeType === 'text/x-markdown' ||
+    file.mimeType === 'application/json' ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.md') ||
+    lower.endsWith('.json')
+  );
+}
+
+/**
+ * Selects which picked Career Notes file (if any) should be bound as the
+ * primary synced `Verified Career Notes` document:
+ *   1. A Google Doc named "Verified Career Notes" (case-insensitive)
+ *   2. Any picked Google Doc
+ *   3. An editable text/markdown/json notes file (only if no Google Doc was picked)
+ *   4. Returns `null` when only non-editable binary files (e.g. PDFs) were picked
+ *      so the existing writable `Verified Career Notes` Google Doc stays bound for Q&A appends.
+ */
+export function selectPrimaryCareerNotesDoc(pickedFiles: DriveFile[]): DriveFile | null {
+  if (pickedFiles.length === 0) return null;
+
+  const exactGoogleDoc = pickedFiles.find(
+    (f) =>
+      f.mimeType === GOOGLE_DOC_MIME &&
+      f.name.trim().toLowerCase() === 'verified career notes'
+  );
+  if (exactGoogleDoc) return exactGoogleDoc;
+
+  const anyGoogleDoc = pickedFiles.find((f) => f.mimeType === GOOGLE_DOC_MIME);
+  if (anyGoogleDoc) return anyGoogleDoc;
+
+  const editableText = pickedFiles.find((f) => isEditableTextNotesFile(f));
+  if (editableText) return editableText;
+
+  return null;
+}
 
 /**
  * Extracts the numeric Google Cloud Project Number (App ID) from an OAuth 2.0 Client ID
@@ -312,6 +363,7 @@ export async function openGoogleDriveFilePicker(params: {
   clientId?: string;
   parentFolderId?: string;
   parentFolderLabel?: string;
+  mimeTypes?: string;
   title?: string;
 }): Promise<PickedDriveFile[]> {
   const token = params.accessToken.trim();
@@ -329,6 +381,9 @@ export async function openGoogleDriveFilePicker(params: {
         .setIncludeFolders(true)
         .setSelectFolderEnabled(false);
 
+      if (params.mimeTypes) {
+        primaryView.setMimeTypes(params.mimeTypes);
+      }
       if (params.parentFolderId && typeof primaryView.setParent === 'function') {
         primaryView.setParent(params.parentFolderId);
       }
@@ -349,11 +404,14 @@ export async function openGoogleDriveFilePicker(params: {
           }
         });
 
-      // Also expose an "All Google Drive" tab in case the user wants to authorise a CV/sample stored elsewhere
+      // Also expose an "All Google Drive" tab in case the user wants to authorise a file stored elsewhere
       if (params.parentFolderId) {
         const allDriveView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
           .setIncludeFolders(true)
           .setSelectFolderEnabled(false);
+        if (params.mimeTypes) {
+          allDriveView.setMimeTypes(params.mimeTypes);
+        }
         if (typeof allDriveView.setLabel === 'function') {
           allDriveView.setLabel('All Google Drive');
         }

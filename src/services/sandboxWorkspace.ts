@@ -38,6 +38,7 @@ export const SANDBOX_FOLDERS: WorkspaceFolders = {
   notesFolderId: 'sandbox-notes',
   notesFolderName: 'Career Notes',
   careerNotesDocId: 'sandbox-career-notes-doc',
+  careerNotesDocName: 'Verified Career Notes',
   careerNotesDocLink: 'https://docs.google.com',
 };
 
@@ -92,6 +93,16 @@ Alex Mercer`,
     modifiedTime: '2026-08-04T11:05:00.000Z',
     webViewLink: 'https://drive.google.com',
     localContent: `Hi all, quick update on the Q3 patching programme. All six depots are now compliant on Intune, and ticket backlog dropped from 47 to 14 this week. Main risk remaining is legacy print server replacement in Bradford — I will bring two costed options to Thursday's meeting. Best, Alex`,
+  },
+];
+
+export const SANDBOX_NOTES_FILES: DriveFile[] = [
+  {
+    id: 'sandbox-career-notes-doc',
+    name: 'Verified Career Notes',
+    mimeType: 'application/vnd.google-apps.document',
+    modifiedTime: '2026-11-28T10:15:00.000Z',
+    webViewLink: 'https://docs.google.com',
   },
 ];
 
