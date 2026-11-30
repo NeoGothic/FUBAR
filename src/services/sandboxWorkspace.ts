@@ -4,11 +4,13 @@ import type {
   DriveFile,
   ExportedDocsResult,
   GeminiModelOption,
+  JobCompatibility,
   JobInput,
   SpellingLocale,
   TailoredOutput,
   WorkspaceFolders,
 } from '../types';
+import { normalizeJobCompatibility } from '../utils/compatibilityScore';
 
 export const SANDBOX_GEMINI_MODELS: GeminiModelOption[] = [
   { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite (Free Tier Default)' },
@@ -27,7 +29,7 @@ export const SANDBOX_USER = {
 
 export const SANDBOX_FOLDERS: WorkspaceFolders = {
   rootFolderId: 'sandbox-root',
-  rootFolderName: 'Job Applications',
+  rootFolderName: 'FUBAR-Jobs',
   rootFolderLink: 'https://drive.google.com/drive/my-drive',
   cvFolderId: 'sandbox-cv',
   cvFolderName: 'Current CV',
@@ -180,6 +182,49 @@ export function runSandboxAudit(
     });
   }
 
+  const hasIsoVerified = notesLower.includes('iso 27001');
+  const hasSapVerified = notesLower.includes('sap');
+  const hasTeamVerified = notesLower.includes('calder valley team');
+
+  const coreSkillsAndTech = 84 + (hasIsoVerified ? 5 : 0) + (hasSapVerified ? 4 : 0);
+  const experienceAndSeniority = 82 + (hasTeamVerified ? 4 : 0);
+  const qualificationsAndCerts = 68 + (hasIsoVerified ? 6 : 0);
+  const baselineScore = Math.round(
+    coreSkillsAndTech * 0.45 + experienceAndSeniority * 0.35 + qualificationsAndCerts * 0.2
+  );
+
+  const missingOrWeakAreas: string[] = [
+    'ITIL 4 Managing Professional (holds ITIL 4 Foundation only)',
+  ];
+  if (!hasIsoVerified) {
+    missingOrWeakAreas.push('ISO 27001 Stage 2 audit leadership not evidenced on CV');
+  }
+  if (!hasSapVerified) {
+    missingOrWeakAreas.push('SAP ERP environment support not evidenced on CV');
+  }
+  if (!notesLower.includes('june 2024') && !notesLower.includes('october 2024')) {
+    missingOrWeakAreas.push('Unexplained 4-month gap (Jun 2024 – Oct 2024) pending clarification');
+  }
+
+  const compatibility = normalizeJobCompatibility({
+    score: baselineScore,
+    breakdown: {
+      coreSkillsAndTech,
+      experienceAndSeniority,
+      qualificationsAndCerts,
+    },
+    summary:
+      'Strong verified alignment on multi-site UK IT operations, Microsoft 365/Intune, hybrid Azure, £380k budget ownership, and Cyber Essentials Plus; held back by unverified ISO 27001 Stage 2, SAP ERP, and ITIL 4 Managing Professional criteria.',
+    topStrengths: [
+      'Multi-site UK IT operations (420 users across 6 depots)',
+      'Microsoft 365, Intune & hybrid Azure (AZ-104 certified)',
+      'Cyber Essentials Plus delivered with zero critical findings',
+      'Verified £380k operational budget & 4-engineer line management',
+      'ITIL 4 incident triage cutting P1 MTTR by 38%',
+    ],
+    missingOrWeakAreas,
+  });
+
   return {
     candidateName: 'Alex Mercer',
     verifiedSummary:
@@ -189,6 +234,7 @@ export function runSandboxAudit(
     ambiguousItemsCount: questions.filter((q) => q.category === 'ambiguous_scope').length,
     questions,
     readyWithoutQuestions: questions.length === 0,
+    compatibility,
     completedByModel: modelUsed,
   };
 }
@@ -197,6 +243,7 @@ export function generateSandboxTailoredOutput(params: {
   jobInput: JobInput;
   confirmedAnswers: CareerNoteEntry[];
   skippedQuestions: Array<{ title: string; question: string }>;
+  initialCompatibility?: JobCompatibility;
   spellingLocale: SpellingLocale;
   modelUsed?: string;
 }): TailoredOutput {
@@ -344,6 +391,67 @@ export function generateSandboxTailoredOutput(params: {
       honestyStatement:
         'Every role, date, metric, certification, and technical skill in this CV is strictly traceable to Alex_Mercer_Master_CV_2026.pdf and Verified Career Notes. Unverified desirable items were honestly omitted.',
     },
+    compatibility: (() => {
+      const base = params.initialCompatibility;
+      const baseCore = base?.breakdown.coreSkillsAndTech ?? 84;
+      const baseExp = base?.breakdown.experienceAndSeniority ?? 82;
+      const baseQual = base?.breakdown.qualificationsAndCerts ?? 68;
+
+      const confirmedReqCount = params.confirmedAnswers.filter(
+        (a) => a.category === 'missing_requirement'
+      ).length;
+      const confirmedScopeCount = params.confirmedAnswers.filter(
+        (a) => a.category === 'ambiguous_scope'
+      ).length;
+      const confirmedGapCount = params.confirmedAnswers.filter(
+        (a) => a.category === 'timeline_gap'
+      ).length;
+
+      const nextCore = Math.min(96, baseCore + confirmedReqCount * 4);
+      const nextExp = Math.min(
+        96,
+        baseExp + confirmedScopeCount * 4 + confirmedGapCount * 3
+      );
+      const nextQual = Math.min(92, baseQual + confirmedReqCount * 5);
+      const recalculatedScore =
+        params.confirmedAnswers.length === 0
+          ? base?.score ?? 80
+          : Math.min(
+              95,
+              Math.round(nextCore * 0.45 + nextExp * 0.35 + nextQual * 0.2) +
+                (confirmedReqCount > 0 ? 1 : 0)
+            );
+
+      const remainingWeakAreas: string[] = [
+        'ITIL 4 Managing Professional (holds ITIL 4 Foundation only)',
+        ...params.skippedQuestions.map((sq) => `${sq.title} (intentionally omitted)`),
+      ];
+
+      const strengths = [
+        'Multi-site UK IT operations (420 users across 6 depots)',
+        'Microsoft 365, Intune & hybrid Azure (AZ-104 certified)',
+        'Cyber Essentials Plus delivered with zero critical findings',
+        'Verified £380k operational budget & 4-engineer line management',
+        ...(params.confirmedAnswers.length > 0
+          ? [`Verified ${params.confirmedAnswers.length} additional clarification(s) in Career Notes`]
+          : ['ITIL 4 incident triage cutting P1 MTTR by 38%']),
+      ];
+
+      return normalizeJobCompatibility({
+        score: recalculatedScore,
+        breakdown: {
+          coreSkillsAndTech: nextCore,
+          experienceAndSeniority: nextExp,
+          qualificationsAndCerts: nextQual,
+        },
+        summary:
+          params.confirmedAnswers.length > 0
+            ? `Verified match updated after incorporating ${params.confirmedAnswers.length} confirmed clarification(s) alongside your multi-site IT operations, M365/Azure, £380k budget, and Cyber Essentials Plus track record. Skipped items remain honestly omitted.`
+            : 'Strong verified alignment on multi-site UK IT operations, Microsoft 365/Intune, hybrid Azure, £380k budget, and Cyber Essentials Plus; desirable gaps remain honestly omitted so no claim is inflated.',
+        topStrengths: strengths,
+        missingOrWeakAreas: remainingWeakAreas,
+      });
+    })(),
     completedByModel: params.modelUsed || 'gemini-3.5-flash-lite',
   };
 }
@@ -364,9 +472,9 @@ export function createSandboxExportResult(
     coverLetterDocId: `sandbox-cl-doc-${Date.now()}`,
     coverLetterDocName: `${jobTitle.trim()} - Cover Letter`,
     coverLetterDocLink: 'https://docs.google.com/document/u/0/',
-    detailsDocId: cleanUrl ? `sandbox-details-doc-${Date.now()}` : undefined,
-    detailsDocName: cleanUrl ? 'Application Details' : undefined,
-    detailsDocLink: cleanUrl ? 'https://docs.google.com/document/u/0/' : undefined,
+    detailsDocId: `sandbox-details-doc-${Date.now()}`,
+    detailsDocName: 'Application Details',
+    detailsDocLink: 'https://docs.google.com/document/u/0/',
     jobUrl: cleanUrl,
     isSandbox: true,
   };

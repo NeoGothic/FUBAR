@@ -36,7 +36,7 @@ const WORKFLOW_STEPS = [
     number: '4',
     title: 'Tailored Google Docs Export',
     description:
-      'F.U.B.A.R. creates a dedicated subfolder ({job_title}-{date}-{job_source}) inside your Drive folder and saves your tailored CV and Cover Letter as editable Google Docs, alongside an ATS Match & Honesty Report.',
+      'F.U.B.A.R. creates a dedicated subfolder ({job_title}-{date}-{job_source}) inside your FUBAR-Jobs Drive folder and saves your tailored CV and Cover Letter as editable Google Docs, alongside an ATS Match & Honesty Report.',
   },
 ] as const;
 
@@ -59,7 +59,7 @@ const APP_SECTIONS = [
   {
     name: 'Settings',
     detail:
-      'Lets you switch Gemini models (free or paid tier), manage active CV/writing files, change Drive folders, edit Career Notes, or toggle the British loading banter.',
+      'Lets you switch Gemini models (free or paid tier), manage active CV/writing files, relink your FUBAR-Jobs Drive folder, edit Career Notes, or toggle the British loading banter.',
   },
 ] as const;
 
@@ -208,7 +208,7 @@ export function WhatIsFubarModal({ open, onClose }: WhatIsFubarModalProps) {
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-950">
                 <FolderKanban className="h-4 w-4 text-accent-700 shrink-0" aria-hidden="true" />
-                <span>Google Drive Folders</span>
+                <span>Google Drive Folders (inside FUBAR-Jobs)</span>
               </div>
               <dl className="mt-3 divide-y divide-slate-200/80 text-xs">
                 {DRIVE_FOLDERS.map((folder) => (
@@ -256,8 +256,9 @@ export function WhatIsFubarModal({ open, onClose }: WhatIsFubarModalProps) {
                     <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-900">
                       drive.file
                     </code>{' '}
-                    access, meaning F.U.B.A.R. can <strong>only</strong> create its own folders (
-                    <span className="font-medium text-slate-800">Current CV</span>,{' '}
+                    access, meaning F.U.B.A.R. can <strong>only</strong> create its own{' '}
+                    <span className="font-mono font-medium text-slate-800">FUBAR-Jobs</span> root
+                    folder (<span className="font-medium text-slate-800">Current CV</span>,{' '}
                     <span className="font-medium text-slate-800">Writing Examples</span>,{' '}
                     <span className="font-medium text-slate-800">Career Notes</span>, and job
                     application folders) and read or edit files created or uploaded directly through

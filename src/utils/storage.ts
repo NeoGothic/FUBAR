@@ -1,4 +1,5 @@
 import type { ApplicationRecord, AppSettings, SpellingLocale, WorkspaceFolders } from '../types';
+import { FUBAR_ROOT_FOLDER_NAME } from './driveFolderId';
 import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './geminiModels';
 
 const STORAGE_KEYS = {
@@ -90,9 +91,7 @@ export function loadSettings(): AppSettings {
   const savedModelRaw = normalizeModelId(safeGetLocal(STORAGE_KEYS.geminiModel));
   const geminiModel = savedModelRaw || DEFAULT_GEMINI_MODEL;
 
-  const rootFolderName =
-    safeGetLocal(STORAGE_KEYS.rootFolderName, LEGACY_STORAGE_KEYS.rootFolderName).trim() ||
-    'Job Applications';
+  const rootFolderName = FUBAR_ROOT_FOLDER_NAME;
   const localeRaw = safeGetLocal(
     STORAGE_KEYS.spellingLocale,
     LEGACY_STORAGE_KEYS.spellingLocale
@@ -176,7 +175,7 @@ export function saveGeminiModel(model: string): void {
 }
 
 export function saveRootFolderName(name: string): void {
-  safeSetLocal(STORAGE_KEYS.rootFolderName, name.trim() || 'Job Applications');
+  safeSetLocal(STORAGE_KEYS.rootFolderName, name.trim() || FUBAR_ROOT_FOLDER_NAME);
 }
 
 export function saveSpellingLocale(locale: SpellingLocale): void {

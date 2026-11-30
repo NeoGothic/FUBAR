@@ -1,6 +1,7 @@
 import type {
   DriveFile,
   ExportedDocsResult,
+  JobCompatibility,
   ParsedSourceDocument,
   TailoredCoverLetter,
   TailoredCV,
@@ -13,6 +14,7 @@ import {
   careerNotesTextToHtml,
 } from '../utils/docFormatter';
 import { sanitizeHttpUrl } from '../utils/jobUrl';
+import { extractDriveFolderId, FUBAR_ROOT_FOLDER_NAME } from '../utils/driveFolderId';
 import { arrayBufferToBase64, extractDocxText } from '../utils/fileParser';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -21,6 +23,7 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 export const CAREER_NOTES_TITLE = 'Verified Career Notes';
+export { FUBAR_ROOT_FOLDER_NAME };
 
 function escapeDriveQuery(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -68,6 +71,43 @@ export async function getDriveFileMetadata(
   }
 }
 
+/**
+ * Searches Google Drive for all non-trashed folders named exactly `FUBAR-Jobs`
+ * (regardless of parent location) so signing in on a new machine or cleared browser
+ * automatically discovers an existing workspace without creating duplicates.
+ */
+export async function findFubarRootFolders(accessToken: string): Promise<DriveFile[]> {
+  const q = encodeURIComponent(
+    `name = '${escapeDriveQuery(
+      FUBAR_ROOT_FOLDER_NAME
+    )}' and mimeType = '${FOLDER_MIME}' and trashed = false`
+  );
+  const res = await driveFetch(
+    accessToken,
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=25&orderBy=modifiedTime desc`
+  );
+  const data = (await res.json()) as { files?: DriveFile[] };
+  return data.files ?? [];
+}
+
+/**
+ * Lists immediate child folders inside a given Drive folder ID.
+ */
+export async function listChildFolders(
+  accessToken: string,
+  parentId: string
+): Promise<DriveFile[]> {
+  const q = encodeURIComponent(
+    `'${escapeDriveQuery(parentId)}' in parents and mimeType = '${FOLDER_MIME}' and trashed = false`
+  );
+  const res = await driveFetch(
+    accessToken,
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=50&orderBy=modifiedTime desc`
+  );
+  const data = (await res.json()) as { files?: DriveFile[] };
+  return data.files ?? [];
+}
+
 export async function findFolderByName(
   accessToken: string,
   name: string,
@@ -80,14 +120,12 @@ export async function findFolderByName(
   ];
   if (parentId) {
     parts.push(`'${escapeDriveQuery(parentId)}' in parents`);
-  } else {
-    parts.push("'root' in parents");
   }
 
   const q = encodeURIComponent(parts.join(' and '));
   const res = await driveFetch(
     accessToken,
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=5&orderBy=modifiedTime desc`
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,mimeType,webViewLink,modifiedTime)&pageSize=10&orderBy=modifiedTime desc`
   );
   const data = (await res.json()) as { files?: DriveFile[] };
   return data.files && data.files.length > 0 ? data.files[0] : null;
@@ -192,30 +230,81 @@ export async function createEditableGoogleDoc(
   };
 }
 
+export interface SubfolderIdOverrides {
+  cvFolderId?: string;
+  writingFolderId?: string;
+  notesFolderId?: string;
+}
+
 /**
- * Ensures the Root Folder, `Current CV`, `Writing Examples`, `Career Notes`,
- * and `Verified Career Notes` Google Doc all exist without creating duplicates.
+ * Given a resolved root folder, queries its child folders in one call to bind
+ * `Current CV`, `Writing Examples`, and `Career Notes` (creating any missing subfolder
+ * only if it does not yet exist) plus `Verified Career Notes` inside `Career Notes`.
  */
-export async function setupWorkspaceFolders(
+export async function bindWorkspaceToRootFolder(
   accessToken: string,
-  rootFolderName: string,
-  existingRootId?: string
+  rootFolder: DriveFile,
+  options?: {
+    savedFolders?: WorkspaceFolders | null;
+    manualOverrides?: SubfolderIdOverrides;
+  }
 ): Promise<WorkspaceFolders> {
-  let rootFolder: DriveFile | null = null;
-  if (existingRootId) {
-    rootFolder = await getDriveFileMetadata(accessToken, existingRootId);
-  }
-  if (!rootFolder) {
-    rootFolder = await findOrCreateFolder(accessToken, rootFolderName.trim() || 'Job Applications');
-  }
+  const children = await listChildFolders(accessToken, rootFolder.id);
+  const findChild = (expectedName: string) =>
+    children.find((c) => c.name.trim().toLowerCase() === expectedName.toLowerCase()) ?? null;
+
+  const resolveSubfolder = async (
+    expectedName: string,
+    manualId?: string,
+    cachedId?: string
+  ): Promise<DriveFile> => {
+    if (manualId) {
+      const manualMeta = await getDriveFileMetadata(accessToken, manualId);
+      if (!manualMeta || manualMeta.mimeType !== FOLDER_MIME) {
+        throw new Error(
+          `Could not access the manual "${expectedName}" folder ID (${manualId}). Check the folder URL/ID and ensure it is accessible in your Google Drive.`
+        );
+      }
+      return manualMeta;
+    }
+
+    const childMatch = findChild(expectedName);
+    if (childMatch) return childMatch;
+
+    if (cachedId) {
+      const cachedMeta = await getDriveFileMetadata(accessToken, cachedId);
+      if (cachedMeta && cachedMeta.mimeType === FOLDER_MIME) {
+        return cachedMeta;
+      }
+    }
+
+    return createFolder(accessToken, expectedName, rootFolder.id);
+  };
 
   const [cvFolder, writingFolder, notesFolder] = await Promise.all([
-    findOrCreateFolder(accessToken, 'Current CV', rootFolder.id),
-    findOrCreateFolder(accessToken, 'Writing Examples', rootFolder.id),
-    findOrCreateFolder(accessToken, 'Career Notes', rootFolder.id),
+    resolveSubfolder(
+      'Current CV',
+      options?.manualOverrides?.cvFolderId,
+      options?.savedFolders?.cvFolderId
+    ),
+    resolveSubfolder(
+      'Writing Examples',
+      options?.manualOverrides?.writingFolderId,
+      options?.savedFolders?.writingFolderId
+    ),
+    resolveSubfolder(
+      'Career Notes',
+      options?.manualOverrides?.notesFolderId,
+      options?.savedFolders?.notesFolderId
+    ),
   ]);
 
-  let careerNotesDoc = await findDocByName(accessToken, CAREER_NOTES_TITLE, notesFolder.id);
+  let careerNotesDoc = options?.savedFolders?.careerNotesDocId
+    ? await getDriveFileMetadata(accessToken, options.savedFolders.careerNotesDocId)
+    : null;
+  if (!careerNotesDoc) {
+    careerNotesDoc = await findDocByName(accessToken, CAREER_NOTES_TITLE, notesFolder.id);
+  }
   if (!careerNotesDoc) {
     const initialText =
       'Verified Career Notes\nConfirmed facts, timeline explanations, and clarifications verified by the candidate.';
@@ -246,82 +335,108 @@ export async function setupWorkspaceFolders(
 }
 
 /**
- * Automatically reconnects to an existing Root Folder and its three subfolders on startup
- * WITHOUT creating any new folders or duplicates.
+ * Ensures the fixed `FUBAR-Jobs` root folder (or a specifically selected root folder ID),
+ * `Current CV`, `Writing Examples`, `Career Notes`, and `Verified Career Notes` Google Doc
+ * all exist without creating duplicates.
+ */
+export async function setupWorkspaceFolders(
+  accessToken: string,
+  existingRootId?: string
+): Promise<WorkspaceFolders> {
+  let rootFolder: DriveFile | null = null;
+  if (existingRootId) {
+    const meta = await getDriveFileMetadata(accessToken, existingRootId);
+    if (meta && meta.mimeType === FOLDER_MIME) {
+      rootFolder = meta;
+    }
+  }
+  if (!rootFolder) {
+    const matches = await findFubarRootFolders(accessToken);
+    rootFolder = matches[0] ?? (await createFolder(accessToken, FUBAR_ROOT_FOLDER_NAME));
+  }
+
+  return bindWorkspaceToRootFolder(accessToken, rootFolder);
+}
+
+/**
+ * Automatic Cross-Device / New-Browser Discovery on Sign-In:
+ * 1. If a cached `rootFolderId` exists in localStorage, verifies it is still valid & non-trashed.
+ * 2. Otherwise queries Drive for `name = 'FUBAR-Jobs' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`.
+ * 3. If found, automatically binds `Current CV`, `Writing Examples`, and `Career Notes`
+ *    (creating any missing subfolder only if one of the three doesn't exist yet).
+ * 4. If no `FUBAR-Jobs` folder exists yet (brand-new user), returns `null` without creating anything prematurely.
  */
 export async function detectExistingWorkspaceFolders(
   accessToken: string,
-  rootFolderName: string,
   savedFolders: WorkspaceFolders | null
-): Promise<WorkspaceFolders | null> {
+): Promise<{ folders: WorkspaceFolders; matchingRoots: DriveFile[] } | null> {
+  const matchingRoots = await findFubarRootFolders(accessToken);
   let rootFolder: DriveFile | null = null;
 
   if (savedFolders?.rootFolderId) {
-    rootFolder = await getDriveFileMetadata(accessToken, savedFolders.rootFolderId);
+    const cachedMeta = await getDriveFileMetadata(accessToken, savedFolders.rootFolderId);
+    if (cachedMeta && cachedMeta.mimeType === FOLDER_MIME) {
+      rootFolder = cachedMeta;
+    }
   }
-  if (!rootFolder) {
-    rootFolder = await findFolderByName(accessToken, rootFolderName);
+  if (!rootFolder && matchingRoots.length > 0) {
+    rootFolder = matchingRoots[0];
   }
   if (!rootFolder) {
     return null;
   }
 
-  const [cvFolder, writingFolder, notesFolder] = await Promise.all([
-    savedFolders?.cvFolderId
-      ? getDriveFileMetadata(accessToken, savedFolders.cvFolderId).then(
-          (f) => f ?? findFolderByName(accessToken, 'Current CV', rootFolder!.id)
-        )
-      : findFolderByName(accessToken, 'Current CV', rootFolder.id),
-    savedFolders?.writingFolderId
-      ? getDriveFileMetadata(accessToken, savedFolders.writingFolderId).then(
-          (f) => f ?? findFolderByName(accessToken, 'Writing Examples', rootFolder!.id)
-        )
-      : findFolderByName(accessToken, 'Writing Examples', rootFolder.id),
-    savedFolders?.notesFolderId
-      ? getDriveFileMetadata(accessToken, savedFolders.notesFolderId).then(
-          (f) => f ?? findFolderByName(accessToken, 'Career Notes', rootFolder!.id)
-        )
-      : findFolderByName(accessToken, 'Career Notes', rootFolder.id),
-  ]);
+  const folders = await bindWorkspaceToRootFolder(accessToken, rootFolder, {
+    savedFolders,
+  });
 
-  if (!cvFolder || !writingFolder || !notesFolder) {
-    return null;
-  }
+  return { folders, matchingRoots };
+}
 
-  let careerNotesDoc = savedFolders?.careerNotesDocId
-    ? await getDriveFileMetadata(accessToken, savedFolders.careerNotesDocId)
-    : null;
-  if (!careerNotesDoc) {
-    careerNotesDoc = await findDocByName(accessToken, CAREER_NOTES_TITLE, notesFolder.id);
+/**
+ * Manual Relink override from Settings: parses Drive folder URLs or raw folder IDs,
+ * validates that the root folder exists and is accessible, and rebinds subfolders.
+ */
+export async function manualRelinkWorkspaceFolders(
+  accessToken: string,
+  inputs: {
+    rootFolderInput: string;
+    cvFolderInput?: string;
+    writingFolderInput?: string;
+    notesFolderInput?: string;
   }
-  if (!careerNotesDoc) {
-    // Create the Career Notes doc only if the three folders already exist
-    const initialText =
-      'Verified Career Notes\nConfirmed facts, timeline explanations, and clarifications verified by the candidate.';
-    careerNotesDoc = await createEditableGoogleDoc(
-      accessToken,
-      notesFolder.id,
-      CAREER_NOTES_TITLE,
-      careerNotesTextToHtml(initialText)
+): Promise<WorkspaceFolders> {
+  const rootId = extractDriveFolderId(inputs.rootFolderInput);
+  if (!rootId) {
+    throw new Error(
+      'Enter a valid Google Drive folder URL (e.g. https://drive.google.com/drive/folders/...) or Folder ID.'
     );
   }
 
-  return {
-    rootFolderId: rootFolder.id,
-    rootFolderName: rootFolder.name,
-    rootFolderLink:
-      rootFolder.webViewLink || `https://drive.google.com/drive/folders/${rootFolder.id}`,
-    cvFolderId: cvFolder.id,
-    cvFolderName: cvFolder.name,
-    writingFolderId: writingFolder.id,
-    writingFolderName: writingFolder.name,
-    notesFolderId: notesFolder.id,
-    notesFolderName: notesFolder.name,
-    careerNotesDocId: careerNotesDoc.id,
-    careerNotesDocLink:
-      careerNotesDoc.webViewLink ||
-      `https://docs.google.com/document/d/${careerNotesDoc.id}/edit`,
+  const rootMeta = await getDriveFileMetadata(accessToken, rootId);
+  if (!rootMeta || rootMeta.mimeType !== FOLDER_MIME) {
+    throw new Error(
+      'Unable to access that Google Drive folder. Verify the URL/ID and note that drive.file access only covers folders created or opened with F.U.B.A.R.'
+    );
+  }
+
+  const parseOptional = (raw: string | undefined, label: string): string | undefined => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const id = extractDriveFolderId(trimmed);
+    if (!id) {
+      throw new Error(`Invalid Google Drive URL or Folder ID for "${label}".`);
+    }
+    return id;
   };
+
+  return bindWorkspaceToRootFolder(accessToken, rootMeta, {
+    manualOverrides: {
+      cvFolderId: parseOptional(inputs.cvFolderInput, 'Current CV'),
+      writingFolderId: parseOptional(inputs.writingFolderInput, 'Writing Examples'),
+      notesFolderId: parseOptional(inputs.notesFolderInput, 'Career Notes'),
+    },
+  });
 }
 
 export async function listFolderFiles(
@@ -502,13 +617,20 @@ export async function exportTailoredDocsToDrive(
   jobTitle: string,
   cv: TailoredCV,
   coverLetter: TailoredCoverLetter,
-  jobMeta?: { date: string; jobSource: string; jobUrl?: string }
+  jobMeta?: {
+    date: string;
+    jobSource: string;
+    jobUrl?: string;
+    compatibility?: JobCompatibility;
+    initialCompatibilityScore?: number;
+  }
 ): Promise<ExportedDocsResult> {
   const appFolder = await findOrCreateFolder(accessToken, folderName, rootFolderId);
 
   const cvTitle = `${jobTitle.trim()} - CV`;
   const coverLetterTitle = `${jobTitle.trim()} - Cover Letter`;
   const cleanJobUrl = sanitizeHttpUrl(jobMeta?.jobUrl);
+  const shouldCreateDetailsDoc = Boolean(cleanJobUrl || jobMeta?.compatibility);
 
   const uploadPromises: [
     Promise<DriveFile>,
@@ -522,7 +644,7 @@ export async function exportTailoredDocsToDrive(
       coverLetterTitle,
       buildCoverLetterHtml(coverLetter)
     ),
-    cleanJobUrl
+    shouldCreateDetailsDoc
       ? createEditableGoogleDoc(
           accessToken,
           appFolder.id,
@@ -533,6 +655,8 @@ export async function exportTailoredDocsToDrive(
             jobSource: jobMeta?.jobSource ?? '',
             jobUrl: cleanJobUrl,
             folderName: appFolder.name,
+            compatibility: jobMeta?.compatibility,
+            initialCompatibilityScore: jobMeta?.initialCompatibilityScore,
           })
         )
       : Promise.resolve(null),

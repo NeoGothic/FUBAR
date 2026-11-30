@@ -52,6 +52,7 @@ import {
   isCommonlyBlockedJobBoard,
   sanitizeHttpUrl,
 } from './utils/jobUrl';
+import { extractDriveFolderId, FUBAR_ROOT_FOLDER_NAME } from './utils/driveFolderId';
 import {
   attemptSilentGoogleAuth,
   requestGoogleAccessToken,
@@ -62,8 +63,9 @@ import {
   deleteDriveFile,
   detectExistingWorkspaceFolders,
   exportTailoredDocsToDrive,
-  listDriveFolders,
+  findFubarRootFolders,
   listFolderFiles,
+  manualRelinkWorkspaceFolders,
   readCareerNotesDoc,
   readDriveSourceDocument,
   setupWorkspaceFolders,
@@ -99,7 +101,7 @@ import { AuditGateStep } from './components/AuditGateStep';
 import { GeneratedOutputStep } from './components/GeneratedOutputStep';
 import { DriveVaultView } from './components/DriveVaultView';
 import { CareerNotesView } from './components/CareerNotesView';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type ManualRelinkPayload } from './components/SettingsModal';
 import { WhatIsFubarModal } from './components/WhatIsFubarModal';
 import { LegalDocumentView } from './components/LegalDocumentView';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -149,7 +151,7 @@ export default function App() {
   // Drive Vault state
   const [cvFiles, setCvFiles] = useState<DriveFile[]>([]);
   const [writingFiles, setWritingFiles] = useState<DriveFile[]>([]);
-  const [availableFolders, setAvailableFolders] = useState<DriveFile[]>([]);
+  const [scannedFubarFolders, setScannedFubarFolders] = useState<DriveFile[]>([]);
   const [careerNotesContent, setCareerNotesContent] = useState('');
   const [applicationHistory, setApplicationHistory] = useState<ApplicationRecord[]>(() =>
     loadApplicationHistory()
@@ -177,6 +179,7 @@ export default function App() {
   const [isTestingGemini, setIsTestingGemini] = useState(false);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const [isSettingUpFolders, setIsSettingUpFolders] = useState(false);
+  const [isScanningFolders, setIsScanningFolders] = useState(false);
   const [isRefreshingDrive, setIsRefreshingDrive] = useState(false);
   const [isUploadingCv, setIsUploadingCv] = useState(false);
   const [isUploadingWriting, setIsUploadingWriting] = useState(false);
@@ -271,17 +274,17 @@ export default function App() {
       setIsRefreshingDrive(true);
       setIsLoadingNotes(true);
       try {
-        const [listedCv, listedWriting, notesText, rootDirs] = await Promise.all([
+        const [listedCv, listedWriting, notesText, matchingFubarDirs] = await Promise.all([
           listFolderFiles(token, folders.cvFolderId),
           listFolderFiles(token, folders.writingFolderId),
           readCareerNotesDoc(token, folders.careerNotesDocId).catch(() => ''),
-          listDriveFolders(token).catch(() => []),
+          findFubarRootFolders(token).catch(() => []),
         ]);
 
         setCvFiles(listedCv);
         setWritingFiles(listedWriting);
         setCareerNotesContent(notesText);
-        setAvailableFolders(rootDirs);
+        setScannedFubarFolders(matchingFubarDirs);
 
         setSettings((prev) => {
           const validCvIds = prev.activeCvFileIds.filter((id) =>
@@ -362,7 +365,7 @@ export default function App() {
       activeGeminiModel: activeModel,
       availableGeminiModels: SANDBOX_GEMINI_MODELS,
       foldersState: 'passed',
-      foldersDetail: 'Linked to Job Applications (sample folders)',
+      foldersDetail: `Linked to ${FUBAR_ROOT_FOLDER_NAME} (sample folders)`,
     });
     setSettings((prev) => ({
       ...prev,
@@ -373,7 +376,7 @@ export default function App() {
     }));
     setCvFiles(SANDBOX_CV_FILES);
     setWritingFiles(SANDBOX_WRITING_FILES);
-    setAvailableFolders([]);
+    setScannedFubarFolders([]);
     setCareerNotesContent(SANDBOX_INITIAL_CAREER_NOTES);
     setStage('workspace');
     setActiveView('studio');
@@ -477,43 +480,40 @@ export default function App() {
         setSettings((prev) => ({ ...prev, geminiModel: geminiRes.resolvedModel }));
       }
 
-      // Step 4: If both Google Drive and Gemini are valid, check for existing folders automatically
-      if (driveRes.valid && driveRes.token && geminiRes.valid) {
+      // Step 3: Immediately discover existing `FUBAR-Jobs` on Drive as soon as Google Drive is signed in
+      if (driveRes.valid && driveRes.token) {
         nextStatus.foldersState = 'checking';
-        nextStatus.foldersDetail = `Checking Google Drive for "${current.rootFolderName}" and subfolders...`;
+        nextStatus.foldersDetail = `Scanning Google Drive for "${FUBAR_ROOT_FOLDER_NAME}" and subfolders...`;
         setConnectionStatus({ ...nextStatus });
 
         try {
-          const detected = await detectExistingWorkspaceFolders(
-            driveRes.token,
-            current.rootFolderName,
-            current.folders
-          );
+          const detected = await detectExistingWorkspaceFolders(driveRes.token, current.folders);
           if (detected) {
-            saveWorkspaceFolders(detected);
+            saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
+            saveWorkspaceFolders(detected.folders);
+            setScannedFubarFolders(detected.matchingRoots);
             nextStatus.foldersState = 'passed';
-            nextStatus.foldersDetail = `Reconnected automatically to "${detected.rootFolderName}" (Current CV, Writing Examples, Career Notes).`;
+            nextStatus.foldersDetail = `Reconnected automatically to "${detected.folders.rootFolderName}" (Current CV, Writing Examples, Career Notes).`;
             setConnectionStatus({ ...nextStatus });
-            await hydrateDriveFolderData(driveRes.token, detected);
-            setStage('workspace');
+            await hydrateDriveFolderData(driveRes.token, detected.folders);
+            setStage(geminiRes.valid ? 'workspace' : 'wizard');
           } else {
+            setScannedFubarFolders([]);
             nextStatus.foldersState = 'action_required';
-            nextStatus.foldersDetail =
-              'No existing workspace folders found yet. Complete folder setup on the next step.';
+            nextStatus.foldersDetail = `No existing "${FUBAR_ROOT_FOLDER_NAME}" folder found in Drive yet. Initialise it in one click on the next step.`;
             setConnectionStatus({ ...nextStatus });
-            setStage('folder_onboarding');
+            setStage(geminiRes.valid ? 'folder_onboarding' : 'wizard');
           }
         } catch (err) {
           nextStatus.foldersState = 'error';
           nextStatus.foldersDetail =
             err instanceof Error ? err.message : 'Unable to inspect Drive folders.';
           setConnectionStatus({ ...nextStatus });
-          setStage('folder_onboarding');
+          setStage(geminiRes.valid ? 'folder_onboarding' : 'wizard');
         }
       } else {
         nextStatus.foldersState = 'action_required';
-        nextStatus.foldersDetail =
-          'Will auto-detect existing Drive folders once Google Drive and Gemini are connected.';
+        nextStatus.foldersDetail = `Will auto-discover "${FUBAR_ROOT_FOLDER_NAME}" in Drive once you sign in with Google.`;
         setConnectionStatus({ ...nextStatus });
         setStage('wizard');
       }
@@ -589,7 +589,7 @@ export default function App() {
       }
       if (!validation.hasRequiredScopes) {
         throw new Error(
-          'Please allow Google Drive access (drive.file) on the Google sign-in screen so F.U.B.A.R. can create and manage your Job Applications folder.'
+          `Please allow Google Drive access (drive.file) on the Google sign-in screen so F.U.B.A.R. can create and manage your ${FUBAR_ROOT_FOLDER_NAME} folder.`
         );
       }
 
@@ -670,29 +670,38 @@ export default function App() {
     }
   };
 
-  const handleCreateOrVerifyFolders = async (rootName: string, existingRootId?: string) => {
+  const handleInitializeOrLinkFubarFolders = async (
+    existingRootId?: string
+  ): Promise<string> => {
     setErrorBanner(null);
     setSuccessBanner(null);
-    saveRootFolderName(rootName);
+    saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
 
     if (isSandbox) {
       const updatedFolders: WorkspaceFolders = {
         ...SANDBOX_FOLDERS,
-        rootFolderName: rootName,
+        rootFolderId: existingRootId || SANDBOX_FOLDERS.rootFolderId,
+        rootFolderName: FUBAR_ROOT_FOLDER_NAME,
       };
-      setSettings((prev) => ({ ...prev, rootFolderName: rootName, folders: updatedFolders }));
-      setSuccessBanner(`Preview workspace root folder updated to "${rootName}".`);
-      return;
+      setSettings((prev) => ({
+        ...prev,
+        rootFolderName: FUBAR_ROOT_FOLDER_NAME,
+        folders: updatedFolders,
+      }));
+      const msg = `Linked to ${FUBAR_ROOT_FOLDER_NAME} (Local Preview).`;
+      setSuccessBanner(msg);
+      return msg;
     }
 
     if (!accessToken) {
-      setErrorBanner('Please sign in with Google Drive first.');
-      return;
+      const msg = 'Please sign in with Google Drive first.';
+      setErrorBanner(msg);
+      throw new Error(msg);
     }
 
     setIsSettingUpFolders(true);
     try {
-      const folders = await setupWorkspaceFolders(accessToken, rootName, existingRootId);
+      const folders = await setupWorkspaceFolders(accessToken, existingRootId);
       saveWorkspaceFolders(folders);
       setConnectionStatus((prev) => ({
         ...prev,
@@ -700,11 +709,125 @@ export default function App() {
         foldersDetail: `Linked to "${folders.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
       }));
       await hydrateDriveFolderData(accessToken, folders);
-      setSuccessBanner(`Verified Google Drive folders inside "${folders.rootFolderName}".`);
+      const msg = `Connected to "${folders.rootFolderName}" and verified Current CV, Writing Examples, and Career Notes.`;
+      setSuccessBanner(msg);
+      return msg;
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'Failed to create or verify Google Drive folders.'
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Failed to initialise or verify "${FUBAR_ROOT_FOLDER_NAME}" in Google Drive.`;
+      setErrorBanner(msg);
+      throw new Error(msg);
+    } finally {
+      setIsSettingUpFolders(false);
+    }
+  };
+
+  const handleRescanFubarFolders = async (): Promise<string> => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+
+    if (isSandbox) {
+      const simulatedMatches: DriveFile[] = [
+        {
+          id: SANDBOX_FOLDERS.rootFolderId,
+          name: FUBAR_ROOT_FOLDER_NAME,
+          mimeType: 'application/vnd.google-apps.folder',
+          modifiedTime: '2026-11-28T10:15:00.000Z',
+        },
+      ];
+      setScannedFubarFolders(simulatedMatches);
+      return `Scanned preview Drive: linked to ${FUBAR_ROOT_FOLDER_NAME} (1 folder found).`;
+    }
+
+    if (!accessToken) {
+      throw new Error('Sign in with Google Drive first to scan for FUBAR-Jobs.');
+    }
+
+    setIsScanningFolders(true);
+    try {
+      const matches = await findFubarRootFolders(accessToken);
+      setScannedFubarFolders(matches);
+
+      if (matches.length === 0) {
+        const created = await setupWorkspaceFolders(accessToken);
+        saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
+        saveWorkspaceFolders(created);
+        setConnectionStatus((prev) => ({
+          ...prev,
+          foldersState: 'passed',
+          foldersDetail: `Created and linked "${created.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
+        }));
+        await hydrateDriveFolderData(accessToken, created);
+        const msg = `No existing "${FUBAR_ROOT_FOLDER_NAME}" folder was found, so a fresh one was created and linked.`;
+        setSuccessBanner(msg);
+        return msg;
+      }
+
+      if (matches.length === 1) {
+        const rebound = await setupWorkspaceFolders(accessToken, matches[0].id);
+        saveRootFolderName(FUBAR_ROOT_FOLDER_NAME);
+        saveWorkspaceFolders(rebound);
+        setConnectionStatus((prev) => ({
+          ...prev,
+          foldersState: 'passed',
+          foldersDetail: `Reconnected to "${rebound.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
+        }));
+        await hydrateDriveFolderData(accessToken, rebound);
+        const msg = `Found "${rebound.rootFolderName}" in Drive and rebound Current CV, Writing Examples, and Career Notes.`;
+        setSuccessBanner(msg);
+        return msg;
+      }
+
+      return `Found ${matches.length} folders named "${FUBAR_ROOT_FOLDER_NAME}" in Google Drive. Pick the folder you want to link below.`;
+    } finally {
+      setIsScanningFolders(false);
+    }
+  };
+
+  const handleManualRelinkFolders = async (payload: ManualRelinkPayload): Promise<string> => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+
+    if (isSandbox) {
+      const parsedId = extractDriveFolderId(payload.rootFolderInput);
+      if (!parsedId) {
+        throw new Error(
+          'Enter a valid Google Drive folder URL (e.g. https://drive.google.com/drive/folders/...) or Folder ID.'
+        );
+      }
+      const updatedFolders: WorkspaceFolders = {
+        ...SANDBOX_FOLDERS,
+        rootFolderId: parsedId,
+        rootFolderLink: `https://drive.google.com/drive/folders/${parsedId}`,
+      };
+      setSettings((prev) => ({
+        ...prev,
+        rootFolderName: FUBAR_ROOT_FOLDER_NAME,
+        folders: updatedFolders,
+      }));
+      return `Preview workspace manually bound to folder ID ${parsedId}.`;
+    }
+
+    if (!accessToken) {
+      throw new Error('Sign in with Google Drive first to manually relink folders.');
+    }
+
+    setIsSettingUpFolders(true);
+    try {
+      const bound = await manualRelinkWorkspaceFolders(accessToken, payload);
+      saveRootFolderName(bound.rootFolderName || FUBAR_ROOT_FOLDER_NAME);
+      saveWorkspaceFolders(bound);
+      setConnectionStatus((prev) => ({
+        ...prev,
+        foldersState: 'passed',
+        foldersDetail: `Manually linked to "${bound.rootFolderName}" (Current CV, Writing Examples, Career Notes).`,
+      }));
+      await hydrateDriveFolderData(accessToken, bound);
+      const msg = `Manually linked "${bound.rootFolderName}" and refreshed Current CV, Writing Examples, and Career Notes.`;
+      setSuccessBanner(msg);
+      return msg;
     } finally {
       setIsSettingUpFolders(false);
     }
@@ -1140,6 +1263,7 @@ export default function App() {
           jobInput,
           confirmedAnswers,
           skippedQuestions,
+          initialCompatibility: auditResult.compatibility,
           spellingLocale: settings.spellingLocale,
           modelUsed: settings.geminiModel,
         });
@@ -1176,6 +1300,7 @@ export default function App() {
           careerNotesText: updatedNotes,
           confirmedAnswers,
           skippedQuestions,
+          initialCompatibility: auditResult.compatibility,
           jobInput,
           spellingLocale: settings.spellingLocale,
           onModelResolved: handleModelResolved,
@@ -1200,6 +1325,8 @@ export default function App() {
             date: jobInput.date,
             jobSource: jobInput.jobSource,
             jobUrl: jobInput.jobUrl,
+            compatibility: output.compatibility,
+            initialCompatibilityScore: auditResult.compatibility.score,
           }
         );
       }
@@ -1432,7 +1559,6 @@ export default function App() {
       {/* Stage 2: Drive Folder Onboarding */}
       {stage === 'folder_onboarding' && (
         <FolderOnboarding
-          rootFolderName={settings.rootFolderName}
           folders={settings.folders}
           cvFiles={cvFiles}
           writingFiles={writingFiles}
@@ -1442,7 +1568,13 @@ export default function App() {
           isUploadingCv={isUploadingCv}
           isUploadingWriting={isUploadingWriting}
           errorBanner={errorBanner}
-          onCreateOrVerifyFolders={(name) => handleCreateOrVerifyFolders(name)}
+          onInitializeFubarFolders={async () => {
+            try {
+              await handleInitializeOrLinkFubarFolders();
+            } catch {
+              // Error banner already updated in handler
+            }
+          }}
           onUploadCvFiles={(files) => handleUploadFiles(files, 'cv')}
           onUploadWritingFiles={(files) => handleUploadFiles(files, 'writing')}
           onToggleCvFile={(id) => handleToggleFile(id, 'cv')}
@@ -1534,6 +1666,7 @@ export default function App() {
               tailoredOutput && (
                 <GeneratedOutputStep
                   output={tailoredOutput}
+                  initialCompatibility={auditResult?.compatibility}
                   exportedDocs={exportedDocs}
                   onStartNewApplication={handleStartNewApplication}
                   onBackToAudit={() => setWorkflowStep('audit_gate')}
@@ -1653,7 +1786,7 @@ export default function App() {
         connectionStatus={connectionStatus}
         cvFiles={cvFiles}
         writingFiles={writingFiles}
-        availableFolders={availableFolders}
+        scannedFubarFolders={scannedFubarFolders}
         careerNotesContent={careerNotesContent}
         isSandbox={isSandbox}
         isBusy={
@@ -1663,12 +1796,15 @@ export default function App() {
           isUploadingWriting ||
           isSavingNotes
         }
+        isScanningFolders={isScanningFolders}
         isRefreshingModels={isRefreshingModels}
         onClose={() => setSettingsOpen(false)}
         onSaveCredentialsAndLocale={handleSaveCredentialsAndLocale}
         onToggleBritishBanter={handleToggleBritishBanter}
         onRefreshGeminiModels={handleRefreshGeminiModels}
-        onRelinkRootFolder={(name, id) => handleCreateOrVerifyFolders(name, id)}
+        onRescanFubarFolders={handleRescanFubarFolders}
+        onSelectScannedRootFolder={(folderId) => handleInitializeOrLinkFubarFolders(folderId)}
+        onManualRelinkFolders={handleManualRelinkFolders}
         onUploadFile={(files, bucket) => handleUploadFiles(files, bucket)}
         onToggleFile={(id, bucket) => handleToggleFile(id, bucket)}
         onRequestDeleteFile={handleRequestDeleteFile}

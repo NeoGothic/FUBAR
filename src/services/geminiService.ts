@@ -3,11 +3,13 @@ import type {
   AuditResult,
   CareerNoteEntry,
   GeminiModelOption,
+  JobCompatibility,
   JobInput,
   ParsedSourceDocument,
   SpellingLocale,
   TailoredOutput,
 } from '../types';
+import { normalizeJobCompatibility } from '../utils/compatibilityScore';
 import { BANNED_AI_CLICHES, getLocaleLabel } from '../utils/docFormatter';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -35,6 +37,64 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
 type ContentPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
+
+const COMPATIBILITY_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  description:
+    'Honest job suitability score evaluated strictly against verified facts in the candidate CV and Verified Career Notes.',
+  properties: {
+    score: {
+      type: Type.INTEGER,
+      description: 'Overall job compatibility percentage from 0 to 100 based strictly on verified facts.',
+    },
+    verdictLabel: {
+      type: Type.STRING,
+      description:
+        'Exact tier label: 85-100 -> "Strong Match", 70-84 -> "Good Fit", 50-69 -> "Partial Match (Stretch Role)", 0-49 -> "Low Match (Significant Gaps)".',
+    },
+    breakdown: {
+      type: Type.OBJECT,
+      properties: {
+        coreSkillsAndTech: {
+          type: Type.INTEGER,
+          description: '0-100 match on essential technical skills, tools, and domain expertise.',
+        },
+        experienceAndSeniority: {
+          type: Type.INTEGER,
+          description: '0-100 match on leadership scope, years of experience, and responsibility level.',
+        },
+        qualificationsAndCerts: {
+          type: Type.INTEGER,
+          description: '0-100 match on required/desirable education, certifications, and memberships.',
+        },
+      },
+      required: ['coreSkillsAndTech', 'experienceAndSeniority', 'qualificationsAndCerts'],
+    },
+    summary: {
+      type: Type.STRING,
+      description:
+        'Concise 1-2 sentence plain-English explanation of why the candidate scored this percentage, citing both verified strengths and genuine gaps.',
+    },
+    topStrengths: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '3 to 5 short strings naming key matching requirements clearly evidenced on the CV or Career Notes.',
+    },
+    missingOrWeakAreas: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Short strings naming genuine gaps, missing certifications, or unverified requirements holding the score back.',
+    },
+  },
+  required: [
+    'score',
+    'verdictLabel',
+    'breakdown',
+    'summary',
+    'topStrengths',
+    'missingOrWeakAreas',
+  ],
+};
 
 function buildSourceParts(label: string, docs: ParsedSourceDocument[]): ContentPart[] {
   const parts: ContentPart[] = [];
@@ -242,7 +302,14 @@ STRICT ANTI-HALLUCINATION RULES:
 3. Compare the Job Description's essential and desirable requirements against the CV and Verified Career Notes. For requirements NOT clearly evidenced, ask a direct, honest confirmation question so the candidate can either provide real experience or skip/leave it off the CV.
 4. Detect ambiguous dates, vague scope, missing team sizes, or unclear budget/system scale where a quick clarification would make the CV factually stronger without exaggeration.
 5. Do NOT ask questions that are already answered in Verified Career Notes.
-6. Return 0 to 8 high-signal, non-redundant questions in strict JSON matching the schema.`;
+6. Return 0 to 8 high-signal, non-redundant questions in strict JSON matching the schema.
+
+HONEST JOB COMPATIBILITY SCORING RULES:
+1. Evaluate the candidate's suitability strictly against verified facts currently evidenced in their Master CV(s) and Verified Career Notes.
+2. NEVER inflate the score based on assumed, implied, or unverified skills, qualifications, or seniority. If an essential requirement is not yet evidenced, deduct points honestly and list it in \`compatibility.missingOrWeakAreas\`.
+3. Provide integer 0-100 scores for overall \`score\` and all three breakdown dimensions: \`coreSkillsAndTech\`, \`experienceAndSeniority\`, and \`qualificationsAndCerts\`.
+4. Set \`verdictLabel\` strictly to the matching tier: 85-100% -> "Strong Match", 70-84% -> "Good Fit", 50-69% -> "Partial Match (Stretch Role)", 0-49% -> "Low Match (Significant Gaps)".
+5. Write a concise 1-2 sentence plain-English \`summary\`, 3-5 short \`topStrengths\` clearly evidenced on the CV, and concrete \`missingOrWeakAreas\` holding the score back.`;
 
   const parts: ContentPart[] = [
     ...buildSourceParts('Candidate Master CV', params.cvDocs),
@@ -332,6 +399,7 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
                   required: ['id', 'category', 'severity', 'title', 'question', 'contextFromSource'],
                 },
               },
+              compatibility: COMPATIBILITY_RESPONSE_SCHEMA,
             },
             required: [
               'candidateName',
@@ -341,6 +409,7 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
               'ambiguousItemsCount',
               'readyWithoutQuestions',
               'questions',
+              'compatibility',
             ],
           },
         },
@@ -384,6 +453,7 @@ Perform the Fact & Gap Audit now and return structured JSON.`,
     ambiguousItemsCount: normalizedQuestions.filter((q) => q.category === 'ambiguous_scope').length,
     questions: normalizedQuestions,
     readyWithoutQuestions: normalizedQuestions.length === 0,
+    compatibility: normalizeJobCompatibility(parsed.compatibility),
     completedByModel: resolvedModel,
     fallbackFromModel: usedFallback ? requestedModel : undefined,
   };
@@ -402,6 +472,7 @@ export async function generateTailoredApplication(
     careerNotesText: string;
     confirmedAnswers: CareerNoteEntry[];
     skippedQuestions: Array<{ title: string; question: string }>;
+    initialCompatibility?: JobCompatibility;
     jobInput: JobInput;
     spellingLocale: SpellingLocale;
     onModelResolved?: (info: ModelCompletionInfo) => void;
@@ -421,7 +492,12 @@ STRICT ANTI-HALLUCINATION CONTRACT:
 AUTHENTIC VOICE & ANTI-CLICHÉ RULES FOR COVER LETTER:
 1. Carefully study the candidate's Writing Examples (if provided) to replicate their real sentence rhythm, directness, phrasing, paragraph length, formality level, and sign-off habits.
 2. STRICTLY BANNED WORDS AND PHRASES (NEVER USE ANY OF THESE): ${BANNED_AI_CLICHES.join(', ')}.
-3. Write like a grounded, capable human addressing a hiring manager — concrete, concise, specific to the organisation and role, with zero flattery or robotic filler.`;
+3. Write like a grounded, capable human addressing a hiring manager — concrete, concise, specific to the organisation and role, with zero flattery or robotic filler.
+
+VERIFIED JOB COMPATIBILITY SCORING RULES:
+1. Recalculate the candidate's Verified Compatibility Score strictly from verified facts across their Master CV(s), Verified Career Notes, and Confirmed Answers from this session.
+2. NEVER inflate the score for skipped or unverified requirements. Only increase the score above the pre-clarification baseline when the candidate's Confirmed Answers genuinely provide verified evidence addressing previously flagged gaps.
+3. Return integer 0-100 scores for overall \`compatibility.score\` and \`breakdown\` (\`coreSkillsAndTech\`, \`experienceAndSeniority\`, \`qualificationsAndCerts\`), exact \`verdictLabel\` (85-100: "Strong Match", 70-84: "Good Fit", 50-69: "Partial Match (Stretch Role)", 0-49: "Low Match (Significant Gaps)"), 1-2 sentence \`summary\`, 3-5 \`topStrengths\`, and genuine \`missingOrWeakAreas\`.`;
 
   const confirmedBlock =
     params.confirmedAnswers.length > 0
@@ -447,6 +523,12 @@ AUTHENTIC VOICE & ANTI-CLICHÉ RULES FOR COVER LETTER:
     },
     {
       text: `--- Session Clarification Responses ---
+Pre-Clarification Baseline Compatibility Score: ${
+        params.initialCompatibility
+          ? `${params.initialCompatibility.score}% (${params.initialCompatibility.verdictLabel}) — Core Skills ${params.initialCompatibility.breakdown.coreSkillsAndTech}%, Experience ${params.initialCompatibility.breakdown.experienceAndSeniority}%, Qualifications ${params.initialCompatibility.breakdown.qualificationsAndCerts}%`
+          : 'Not calculated'
+      }
+
 Confirmed Facts Added Today:
 ${confirmedBlock}
 
@@ -464,7 +546,7 @@ Full Job Description:
 ${params.jobInput.jobDescription}
 --- End Target Job ---
 
-Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, and ATS Keyword & Honesty Report as strict JSON.`,
+Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, ATS Keyword & Honesty Report, and recalculated Verified Job Compatibility Score as strict JSON.`,
     },
   ];
 
@@ -618,8 +700,9 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
                 'honestyStatement',
               ],
             },
+            compatibility: COMPATIBILITY_RESPONSE_SCHEMA,
           },
-          required: ['cv', 'coverLetter', 'report'],
+          required: ['cv', 'coverLetter', 'report', 'compatibility'],
         },
       },
     },
@@ -637,6 +720,7 @@ Generate the ATS-Optimised Tailored CV, authentic Human-Sounding Cover Letter, a
   const parsed = JSON.parse(rawText) as TailoredOutput;
   return {
     ...parsed,
+    compatibility: normalizeJobCompatibility(parsed.compatibility),
     completedByModel: resolvedModel,
     fallbackFromModel: usedFallback ? requestedModel : undefined,
   };

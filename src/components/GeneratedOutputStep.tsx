@@ -10,16 +10,19 @@ import {
   Plus,
   ShieldCheck,
 } from 'lucide-react';
-import type { ExportedDocsResult, TailoredOutput } from '../types';
+import type { ExportedDocsResult, JobCompatibility, TailoredOutput } from '../types';
+import { computeCompatibilityDelta } from '../utils/compatibilityScore';
 import {
   coverLetterToPlainText,
   cvToPlainText,
   detectBannedCliches,
 } from '../utils/docFormatter';
 import { sanitizeHttpUrl } from '../utils/jobUrl';
+import { JobCompatibilityCard } from './JobCompatibilityCard';
 
 interface GeneratedOutputStepProps {
   output: TailoredOutput;
+  initialCompatibility?: JobCompatibility;
   exportedDocs: ExportedDocsResult | null;
   onStartNewApplication: () => void;
   onBackToAudit: () => void;
@@ -29,6 +32,7 @@ type PreviewTab = 'cv' | 'cover_letter' | 'honesty_report';
 
 export function GeneratedOutputStep({
   output,
+  initialCompatibility,
   exportedDocs,
   onStartNewApplication,
   onBackToAudit,
@@ -262,6 +266,14 @@ export function GeneratedOutputStep({
         </div>
       )}
 
+      {/* Verified Job Compatibility Score Card (prominently above CV & Cover Letter tabs) */}
+      <JobCompatibilityCard
+        compatibility={output.compatibility}
+        stageLabel="Verified Job Compatibility Score"
+        stageHint="Recalculated strictly from your master CV, Verified Career Notes, and confirmed session clarifications. Skipped requirements are never counted."
+        previousScore={initialCompatibility?.score}
+      />
+
       {/* Segmented Document Preview Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div
@@ -472,6 +484,65 @@ export function GeneratedOutputStep({
 
       {activeTab === 'honesty_report' && (
         <div className="space-y-6">
+          {/* Compatibility Breakdown at Top of ATS Match & Honesty Report */}
+          {(() => {
+            const comp = output.compatibility;
+            const delta = computeCompatibilityDelta(initialCompatibility?.score, comp.score);
+            return (
+              <div
+                data-testid="honesty-report-compatibility-summary"
+                className="rounded-lg border border-slate-200 bg-white p-5"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-950">
+                      ATS Match &amp; Compatibility Breakdown
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Honest role suitability calculated solely from verified facts included in your
+                      application.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                    <span className="font-bold text-slate-950">
+                      {comp.score}% · {comp.verdictLabel}
+                    </span>
+                    {delta !== null && delta !== 0 && (
+                      <span
+                        className={
+                          delta > 0 ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'
+                        }
+                      >
+                        ({delta > 0 ? `+${delta}%` : `${delta}%`} vs baseline)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <p className="mt-3 text-sm leading-relaxed text-slate-700">{comp.summary}</p>
+                <dl className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-3.5 text-xs sm:grid-cols-3">
+                  <div className="flex items-center justify-between sm:block">
+                    <dt className="text-slate-500">Core Skills &amp; Tech</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-bold text-slate-950 tabular-nums">
+                      {comp.breakdown.coreSkillsAndTech}%
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between sm:block">
+                    <dt className="text-slate-500">Experience &amp; Seniority</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-bold text-slate-950 tabular-nums">
+                      {comp.breakdown.experienceAndSeniority}%
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between sm:block">
+                    <dt className="text-slate-500">Qualifications &amp; Certs</dt>
+                    <dd className="mt-0.5 font-mono text-sm font-bold text-slate-950 tabular-nums">
+                      {comp.breakdown.qualificationsAndCerts}%
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            );
+          })()}
+
           <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-5">
             <div className="flex items-start gap-3">
               <CheckCircle2 className="mt-0.5 h-5 w-5 text-emerald-700 shrink-0" aria-hidden="true" />

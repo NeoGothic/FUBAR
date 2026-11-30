@@ -349,9 +349,11 @@ export function ConnectionWizard({
               <p className="font-semibold text-slate-900">What F.U.B.A.R. can and cannot access</p>
               <ul className="list-disc space-y-1 pl-4">
                 <li>
-                  Creates your <span className="font-medium text-slate-800">Job Applications</span>{' '}
-                  workspace folder, uploads your CVs &amp; writing samples, and exports editable
-                  Google Docs.
+                  Uses a dedicated <span className="font-mono font-semibold text-slate-900">FUBAR-Jobs</span>{' '}
+                  folder containing <span className="font-medium text-slate-800">Current CV</span>,{' '}
+                  <span className="font-medium text-slate-800">Writing Examples</span>, and{' '}
+                  <span className="font-medium text-slate-800">Career Notes</span> (auto-discovered
+                  whenever you sign in on a new device).
                 </li>
                 <li>
                   Cannot browse or read unrelated personal files in the rest of your Google Drive.

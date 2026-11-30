@@ -96,6 +96,23 @@ export interface AuditQuestion {
   contextFromSource: string;
 }
 
+export type CompatibilityTier = 'strong' | 'good' | 'partial' | 'low';
+
+export interface CompatibilityBreakdown {
+  coreSkillsAndTech: number;
+  experienceAndSeniority: number;
+  qualificationsAndCerts: number;
+}
+
+export interface JobCompatibility {
+  score: number;
+  verdictLabel: string;
+  breakdown: CompatibilityBreakdown;
+  summary: string;
+  topStrengths: string[];
+  missingOrWeakAreas: string[];
+}
+
 export interface AuditResult {
   candidateName: string;
   verifiedSummary: string;
@@ -104,6 +121,7 @@ export interface AuditResult {
   ambiguousItemsCount: number;
   questions: AuditQuestion[];
   readyWithoutQuestions: boolean;
+  compatibility: JobCompatibility;
   completedByModel?: string;
   fallbackFromModel?: string;
 }
@@ -184,6 +202,7 @@ export interface TailoredOutput {
   cv: TailoredCV;
   coverLetter: TailoredCoverLetter;
   report: HonestyReport;
+  compatibility: JobCompatibility;
   completedByModel?: string;
   fallbackFromModel?: string;
 }

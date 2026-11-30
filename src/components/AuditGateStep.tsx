@@ -15,6 +15,7 @@ import type {
 } from '../types';
 import type { ProcessTrackerState } from '../utils/processProgress';
 import { AuditProgressTracker } from './AuditProgressTracker';
+import { JobCompatibilityCard } from './JobCompatibilityCard';
 
 interface AuditGateStepProps {
   auditResult: AuditResult;
@@ -120,6 +121,13 @@ export function AuditGateStep({
         />
       ) : (
         <>
+          {/* Initial Baseline Job Compatibility Score */}
+          <JobCompatibilityCard
+            compatibility={auditResult.compatibility}
+            stageLabel="Initial Job Compatibility Score (Baseline)"
+            stageHint="Based strictly on verified facts currently in your master CV and Verified Career Notes — before answering gap questions below."
+          />
+
           {/* Verified Baseline Summary */}
           <div className="rounded-lg border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">

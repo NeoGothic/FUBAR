@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { DriveFile, WorkspaceFolders } from '../types';
 import { formatFileSize } from '../utils/folderName';
+import { FUBAR_ROOT_FOLDER_NAME } from '../utils/driveFolderId';
 import { getFileBadgeLabel, isSupportedUploadFile } from '../utils/fileParser';
 import {
   WritingVoicePromptCallout,
@@ -17,7 +18,6 @@ import {
 } from './WritingVoicePromptModal';
 
 interface FolderOnboardingProps {
-  rootFolderName: string;
   folders: WorkspaceFolders | null;
   cvFiles: DriveFile[];
   writingFiles: DriveFile[];
@@ -27,7 +27,7 @@ interface FolderOnboardingProps {
   isUploadingCv: boolean;
   isUploadingWriting: boolean;
   errorBanner: string | null;
-  onCreateOrVerifyFolders: (folderName: string) => Promise<void>;
+  onInitializeFubarFolders: () => Promise<void>;
   onUploadCvFiles: (files: FileList) => Promise<void>;
   onUploadWritingFiles: (files: FileList) => Promise<void>;
   onToggleCvFile: (id: string) => void;
@@ -36,7 +36,6 @@ interface FolderOnboardingProps {
 }
 
 export function FolderOnboarding({
-  rootFolderName,
   folders,
   cvFiles,
   writingFiles,
@@ -46,25 +45,17 @@ export function FolderOnboarding({
   isUploadingCv,
   isUploadingWriting,
   errorBanner,
-  onCreateOrVerifyFolders,
+  onInitializeFubarFolders,
   onUploadCvFiles,
   onUploadWritingFiles,
   onToggleCvFile,
   onToggleWritingFile,
   onFinishOnboarding,
 }: FolderOnboardingProps) {
-  const [folderNameInput, setFolderNameInput] = useState(rootFolderName || 'Job Applications');
   const [uploadWarning, setUploadWarning] = useState<string | null>(null);
   const [voicePromptOpen, setVoicePromptOpen] = useState(false);
   const cvInputRef = useRef<HTMLInputElement | null>(null);
   const writingInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleFolderSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = folderNameInput.trim() || 'Job Applications';
-    setFolderNameInput(trimmed);
-    await onCreateOrVerifyFolders(trimmed);
-  };
 
   const handleFileChange = async (
     files: FileList | null,
@@ -93,12 +84,19 @@ export function FolderOnboarding({
       <div className="max-w-3xl">
         <p className="text-xs font-semibold text-accent-700">Google Drive Workspace Setup</p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-950">
-          Organise your Google Drive application vault
+          Initialise your <span className="font-mono">{FUBAR_ROOT_FOLDER_NAME}</span> Drive vault
         </h1>
         <p className="mt-3 text-base leading-relaxed text-slate-600">
-          Choose a Root Folder name in Google Drive. F.U.B.A.R. creates (or links to without
-          duplicating) three dedicated subfolders to store your master CVs, authentic writing
-          samples, and verified career facts.
+          F.U.B.A.R. uses a dedicated{' '}
+          <strong className="font-mono font-semibold text-slate-900">
+            {FUBAR_ROOT_FOLDER_NAME}
+          </strong>{' '}
+          folder in your Google Drive containing three subfolders:{' '}
+          <strong className="text-slate-900">Current CV</strong>,{' '}
+          <strong className="text-slate-900">Writing Examples</strong>, and{' '}
+          <strong className="text-slate-900">Career Notes</strong>. Because the folder name is
+          standardised, signing in on any other device or browser automatically reconnects to your
+          existing files.
         </p>
       </div>
 
@@ -111,27 +109,35 @@ export function FolderOnboarding({
         </div>
       )}
 
-      {/* Folder Architecture Explanation + One-Click Setup */}
+      {/* Fixed FUBAR-Jobs Architecture + One-Click Initialisation */}
       <section className="mt-8 rounded-lg border border-slate-200 bg-white p-6">
-        <form onSubmit={handleFolderSubmit} className="flex flex-col gap-4 sm:flex-row sm:items-end">
-          <div className="flex-1">
-            <label
-              htmlFor="root-folder-name"
-              className="block text-xs font-semibold text-slate-800"
-            >
-              Root Folder Name in Google Drive
-            </label>
-            <input
-              id="root-folder-name"
-              type="text"
-              value={folderNameInput}
-              onChange={(e) => setFolderNameInput(e.target.value)}
-              placeholder="Job Applications"
-              className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-700/20"
-            />
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              Dedicated Google Drive Root Folder
+            </p>
+            <div className="flex items-center gap-2.5">
+              <FolderOpen className="h-5 w-5 text-accent-700 shrink-0" aria-hidden="true" />
+              <span className="font-mono text-lg font-bold text-slate-950">
+                {folders?.rootFolderName || FUBAR_ROOT_FOLDER_NAME}
+              </span>
+              {folders && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Linked</span>
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600">
+              Automatically checks Drive for an existing{' '}
+              <code className="font-mono text-slate-800">{FUBAR_ROOT_FOLDER_NAME}</code> folder
+              first so no duplicate folder is ever created.
+            </p>
           </div>
           <button
-            type="submit"
+            type="button"
+            data-testid="init-fubar-folders-btn"
+            onClick={() => void onInitializeFubarFolders()}
             disabled={isSettingUpFolders}
             className="inline-flex items-center justify-center gap-2 rounded-md bg-accent-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-800 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
@@ -142,13 +148,13 @@ export function FolderOnboarding({
             )}
             <span>
               {isSettingUpFolders
-                ? 'Creating & verifying...'
+                ? `Initialising ${FUBAR_ROOT_FOLDER_NAME}...`
                 : folders
-                  ? 'Verify / Re-link Folders'
-                  : 'Create / Verify Drive Folders'}
+                  ? `Re-verify ${FUBAR_ROOT_FOLDER_NAME}`
+                  : `Initialise ${FUBAR_ROOT_FOLDER_NAME} in Google Drive`}
             </span>
           </button>
-        </form>
+        </div>
 
         {/* Three Subfolders Breakdown */}
         <div className="mt-6 grid grid-cols-1 gap-4 border-t border-slate-200 pt-6 md:grid-cols-3">

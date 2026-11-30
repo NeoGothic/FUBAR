@@ -1,9 +1,11 @@
 import type {
   CareerNoteEntry,
+  JobCompatibility,
   SpellingLocale,
   TailoredCoverLetter,
   TailoredCV,
 } from '../types';
+import { computeCompatibilityDelta } from './compatibilityScore';
 
 export const BANNED_AI_CLICHES = [
   'delve',
@@ -328,6 +330,8 @@ export function buildApplicationDetailsHtml(params: {
   jobSource: string;
   jobUrl?: string;
   folderName: string;
+  compatibility?: JobCompatibility;
+  initialCompatibilityScore?: number;
 }): string {
   const safeUrl =
     params.jobUrl && /^https?:\/\//i.test(params.jobUrl.trim()) ? params.jobUrl.trim() : '';
@@ -338,6 +342,41 @@ export function buildApplicationDetailsHtml(params: {
       )}</a></p>`
     : '<p><strong>Original Job Advert:</strong> Not provided</p>';
 
+  const comp = params.compatibility;
+  const delta = comp
+    ? computeCompatibilityDelta(params.initialCompatibilityScore, comp.score)
+    : null;
+  const deltaText =
+    delta !== null && delta !== 0
+      ? ` (${delta > 0 ? `+${delta}%` : `${delta}%`} after clarifications)`
+      : '';
+
+  const compatibilitySection = comp
+    ? `
+  <h2>Verified Job Compatibility Score</h2>
+  <p><strong>Overall Match:</strong> ${comp.score}% — ${escapeHtml(comp.verdictLabel)}${escapeHtml(deltaText)}</p>
+  <p>${escapeHtml(comp.summary)}</p>
+  <ul>
+    <li><strong>Core Skills &amp; Tech:</strong> ${comp.breakdown.coreSkillsAndTech}%</li>
+    <li><strong>Experience &amp; Seniority:</strong> ${comp.breakdown.experienceAndSeniority}%</li>
+    <li><strong>Qualifications &amp; Certs:</strong> ${comp.breakdown.qualificationsAndCerts}%</li>
+  </ul>
+  ${
+    comp.topStrengths.length > 0
+      ? `<p><strong>What Matches (Verified):</strong></p><ul>${comp.topStrengths
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join('')}</ul>`
+      : ''
+  }
+  ${
+    comp.missingOrWeakAreas.length > 0
+      ? `<p><strong>Holding Score Back (Genuine Gaps):</strong></p><ul>${comp.missingOrWeakAreas
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join('')}</ul>`
+      : ''
+  }`
+    : '';
+
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -347,6 +386,8 @@ export function buildApplicationDetailsHtml(params: {
     h1 { font-size: 17pt; margin-bottom: 6pt; color: #0f172a; }
     h2 { font-size: 11.5pt; margin-top: 14pt; margin-bottom: 6pt; border-bottom: 1px solid #cbd5e1; padding-bottom: 2pt; color: #0f172a; }
     p { margin: 4pt 0; }
+    ul { margin: 4pt 0 8pt 18pt; padding: 0; }
+    li { margin-bottom: 2pt; }
     a { color: #0f4c5c; }
   </style>
 </head>
@@ -357,6 +398,7 @@ export function buildApplicationDetailsHtml(params: {
   <p><strong>Job Source:</strong> ${escapeHtml(params.jobSource.trim())}</p>
   <p><strong>Application Folder:</strong> ${escapeHtml(params.folderName)}</p>
   ${urlRow}
+  ${compatibilitySection}
   <h2>Interview Preparation Notes</h2>
   <p>Use this document to track recruiter contacts, interview dates, questions to ask, and follow-up notes for this application.</p>
 </body>
